@@ -41,7 +41,13 @@ class UsbAoaTransport(
     context: Context,
     private val accessory: UsbAccessory,
     sniffer: HexSniffer? = null,
-) : StreamTransport(sniffer, readBufferSize = 16 * 1024) {
+) : StreamTransport(
+    sniffer = sniffer,
+    // CRÍTICO: La radio Neusoft QDLink envía paquetes exactamente de 512 bytes (MaxPacketSize USB 2.0)
+    // sin ZLP. Con un buffer mayor (ej. 16 KB), el driver f_accessory se queda bloqueado esperando
+    // llenar el buffer y nunca entrega la respuesta de la radio.
+    readBufferSize = 512,
+) {
 
     private val usbManager = context.getSystemService(UsbManager::class.java)
 

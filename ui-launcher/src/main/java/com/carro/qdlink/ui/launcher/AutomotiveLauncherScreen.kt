@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,7 +26,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BatteryStd
@@ -175,74 +178,79 @@ fun AutomotiveLauncherScreen(
             primary = HudPalette.HelldiverYellow,
         )
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(HudPalette.VoidBg),
         ) {
-            SidebarRail(
-                clock = clock,
-                batteryPct = batteryPct,
-                bluetoothConnected = state.bluetooth.a2dpConnected,
-                selectedTab = state.selectedTab,
-                listening = state.voice.listening,
-                onSelectTab = onSelectTab,
-                onVoiceClick = onVoiceClick,
-            )
+            val compact = maxHeight < 500.dp
+            Row(modifier = Modifier.fillMaxSize()) {
+                SidebarRail(
+                    clock = clock,
+                    batteryPct = batteryPct,
+                    bluetoothConnected = state.bluetooth.a2dpConnected,
+                    selectedTab = state.selectedTab,
+                    listening = state.voice.listening,
+                    compact = compact,
+                    onSelectTab = onSelectTab,
+                    onVoiceClick = onVoiceClick,
+                )
 
-            // Divisoria vertical amarilla táctica
-            Box(
-                modifier = Modifier
-                    .width(2.dp)
-                    .fillMaxHeight()
-                    .background(HudPalette.HelldiverYellow.copy(alpha = 0.65f)),
-            )
+                // Divisoria vertical amarilla táctica
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(HudPalette.HelldiverYellow.copy(alpha = 0.65f)),
+                )
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(14.dp),
-            ) {
-                when (state.selectedTab) {
-                    LauncherTab.HOME -> SplitHomeView(
-                        state = state,
-                        onPlayPause = onPlayPause,
-                        onNext = onNext,
-                        onPrevious = onPrevious,
-                        onVoiceClick = onVoiceClick,
-                        onSpeakDemo = onSpeakDemo,
-                        onOpenApps = { onSelectTab(LauncherTab.APPS) },
-                    )
-                    LauncherTab.APPS -> CarAppsGridView(context = context)
-                    LauncherTab.MAP -> MapPanel(
-                        activeDestination = state.activeDestination,
-                        modifier = Modifier
-                            .clip(HudPalette.CutPanel)
-                            .border(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.7f), HudPalette.CutPanel),
-                    )
-                    LauncherTab.MEDIA -> MediaFullView(
-                        nowPlaying = state.nowPlaying,
-                        onPlayPause = onPlayPause,
-                        onNext = onNext,
-                        onPrevious = onPrevious,
-                    )
-                    LauncherTab.PHONE -> PhoneQuickDialView(
-                        bluetooth = state.bluetooth,
-                        onDial = { number ->
-                            val i = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            runCatching { context.startActivity(i) }
-                        },
-                    )
-                    LauncherTab.DIAGNOSTIC -> DiagnosticScene(
-                        resolutionLabel = state.resolutionLabel,
-                        thermalLabel = state.thermalLabel,
-                        modifier = Modifier
-                            .clip(HudPalette.CutPanel)
-                            .border(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.7f), HudPalette.CutPanel),
-                    )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(if (compact) 8.dp else 14.dp),
+                ) {
+                    when (state.selectedTab) {
+                        LauncherTab.HOME -> SplitHomeView(
+                            state = state,
+                            compact = compact,
+                            onPlayPause = onPlayPause,
+                            onNext = onNext,
+                            onPrevious = onPrevious,
+                            onVoiceClick = onVoiceClick,
+                            onSpeakDemo = onSpeakDemo,
+                            onOpenApps = { onSelectTab(LauncherTab.APPS) },
+                        )
+                        LauncherTab.APPS -> CarAppsGridView(context = context, compact = compact)
+                        LauncherTab.MAP -> MapPanel(
+                            activeDestination = state.activeDestination,
+                            modifier = Modifier
+                                .clip(HudPalette.CutPanel)
+                                .border(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.7f), HudPalette.CutPanel),
+                        )
+                        LauncherTab.MEDIA -> MediaFullView(
+                            nowPlaying = state.nowPlaying,
+                            onPlayPause = onPlayPause,
+                            onNext = onNext,
+                            onPrevious = onPrevious,
+                        )
+                        LauncherTab.PHONE -> PhoneQuickDialView(
+                            bluetooth = state.bluetooth,
+                            onDial = { number ->
+                                val i = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                runCatching { context.startActivity(i) }
+                            },
+                        )
+                        LauncherTab.DIAGNOSTIC -> DiagnosticScene(
+                            resolutionLabel = state.resolutionLabel,
+                            thermalLabel = state.thermalLabel,
+                            modifier = Modifier
+                                .clip(HudPalette.CutPanel)
+                                .border(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.7f), HudPalette.CutPanel),
+                        )
+                    }
                 }
             }
         }
@@ -256,70 +264,80 @@ private fun SidebarRail(
     bluetoothConnected: Boolean,
     selectedTab: LauncherTab,
     listening: Boolean,
+    compact: Boolean,
     onSelectTab: (LauncherTab) -> Unit,
     onVoiceClick: () -> Unit,
 ) {
     Column(
         modifier = Modifier
-            .width(96.dp)
+            .width(if (compact) 76.dp else 96.dp)
             .fillMaxHeight()
             .background(HudPalette.RailBg)
-            .padding(vertical = 12.dp),
+            .padding(vertical = if (compact) 6.dp else 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         // Bloque reloj + insignia Super Tierra
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            HelldiverWingEmblem()
-            Spacer(Modifier.height(4.dp))
+            if (!compact) {
+                HelldiverWingEmblem()
+                Spacer(Modifier.height(4.dp))
+            }
             Text(
                 text = clock,
                 color = HudPalette.HelldiverYellow,
-                fontSize = 23.sp,
+                fontSize = if (compact) 16.sp else 23.sp,
                 fontWeight = FontWeight.ExtraBold,
                 fontFamily = FontFamily.Monospace,
             )
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Icon(
                     Icons.Default.Bluetooth,
                     contentDescription = "Bluetooth",
                     tint = if (bluetoothConnected) HudPalette.OrbitalBlue else Color(0xFF4B5563),
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(if (compact) 12.dp else 15.dp),
                 )
                 Icon(
                     Icons.Default.BatteryStd,
                     contentDescription = "Batería",
                     tint = HudPalette.HelldiverYellow,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(if (compact) 12.dp else 15.dp),
                 )
                 Text(
                     "$batteryPct%",
                     color = HudPalette.TextMuted,
-                    fontSize = 11.sp,
+                    fontSize = if (compact) 10.sp else 11.sp,
                     fontFamily = FontFamily.Monospace,
                 )
             }
         }
 
-        // Botones tácticos de navegación
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            RailButton(Icons.Default.Dashboard, "HUD", selectedTab == LauncherTab.HOME) {
+        // Botones tácticos de navegación (con scroll vertical si la pantalla es muy baja)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = if (compact) 4.dp else 8.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            RailButton(Icons.Default.Dashboard, "HUD", selectedTab == LauncherTab.HOME, compact) {
                 onSelectTab(LauncherTab.HOME)
             }
-            RailButton(Icons.Default.Apps, "APPS", selectedTab == LauncherTab.APPS) {
+            RailButton(Icons.Default.Apps, "APPS", selectedTab == LauncherTab.APPS, compact) {
                 onSelectTab(LauncherTab.APPS)
             }
-            RailButton(Icons.Default.Map, "MAPA", selectedTab == LauncherTab.MAP) {
+            RailButton(Icons.Default.Map, "MAPA", selectedTab == LauncherTab.MAP, compact) {
                 onSelectTab(LauncherTab.MAP)
             }
-            RailButton(Icons.Default.MusicNote, "AUDIO", selectedTab == LauncherTab.MEDIA) {
+            RailButton(Icons.Default.MusicNote, "AUDIO", selectedTab == LauncherTab.MEDIA, compact) {
                 onSelectTab(LauncherTab.MEDIA)
             }
-            RailButton(Icons.Default.Call, "COMMS", selectedTab == LauncherTab.PHONE) {
+            RailButton(Icons.Default.Call, "COMMS", selectedTab == LauncherTab.PHONE, compact) {
                 onSelectTab(LauncherTab.PHONE)
             }
-            RailButton(Icons.Default.GridOn, "SYS", selectedTab == LauncherTab.DIAGNOSTIC) {
+            RailButton(Icons.Default.GridOn, "SYS", selectedTab == LauncherTab.DIAGNOSTIC, compact) {
                 onSelectTab(LauncherTab.DIAGNOSTIC)
             }
         }
@@ -329,7 +347,7 @@ private fun SidebarRail(
             onClick = onVoiceClick,
             shape = HudPalette.CutButton,
             modifier = Modifier
-                .size(58.dp)
+                .size(if (compact) 42.dp else 58.dp)
                 .border(
                     width = 1.5.dp,
                     color = if (listening) HudPalette.StratagemRed else HudPalette.HelldiverYellow,
@@ -340,7 +358,7 @@ private fun SidebarRail(
                 contentColor = if (listening) Color.White else HudPalette.VoidBg,
             ),
         ) {
-            Icon(Icons.Default.Mic, contentDescription = "Voz", modifier = Modifier.size(28.dp))
+            Icon(Icons.Default.Mic, contentDescription = "Voz", modifier = Modifier.size(if (compact) 20.dp else 28.dp))
         }
     }
 }
@@ -350,11 +368,12 @@ private fun RailButton(
     icon: ImageVector,
     label: String,
     selected: Boolean,
+    compact: Boolean,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
-            .size(64.dp)
+            .size(width = if (compact) 58.dp else 64.dp, height = if (compact) 40.dp else 64.dp)
             .clip(HudPalette.CutButton)
             .background(if (selected) HudPalette.HelldiverYellow else Color(0xFF181C23))
             .border(
@@ -370,12 +389,12 @@ private fun RailButton(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (selected) HudPalette.VoidBg else HudPalette.TextPrimary,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(if (compact) 17.dp else 24.dp),
             )
             Text(
                 text = label,
                 color = if (selected) HudPalette.VoidBg else HudPalette.TextMuted,
-                fontSize = 10.sp,
+                fontSize = if (compact) 9.sp else 10.sp,
                 fontWeight = FontWeight.ExtraBold,
                 fontFamily = FontFamily.Monospace,
             )
@@ -386,6 +405,7 @@ private fun RailButton(
 @Composable
 private fun SplitHomeView(
     state: LauncherUiState,
+    compact: Boolean,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -396,43 +416,43 @@ private fun SplitHomeView(
     val context = LocalContext.current
     Row(
         modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
     ) {
-        // 65% Mapa Táctico Orbital
+        // 60% / 65% Mapa Táctico Orbital
         MapPanel(
             activeDestination = state.activeDestination,
             modifier = Modifier
-                .weight(0.65f)
+                .weight(if (compact) 0.56f else 0.65f)
                 .fillMaxHeight()
                 .clip(HudPalette.CutPanel)
                 .border(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.75f), HudPalette.CutPanel),
         )
 
-        // 35% Paneles tácticos de Estratagema (Audio + Telemetría/Voz)
+        // 44% / 35% Paneles tácticos de Estratagema (Audio + Accesos rápidos)
         Column(
             modifier = Modifier
-                .weight(0.35f)
+                .weight(if (compact) 0.44f else 0.35f)
                 .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
         ) {
             MediaCard(
                 nowPlaying = state.nowPlaying,
                 onPlayPause = onPlayPause,
                 onNext = onNext,
                 onPrevious = onPrevious,
-                modifier = Modifier.weight(0.58f).fillMaxWidth(),
+                modifier = Modifier.weight(0.56f).fillMaxWidth(),
             )
 
             Surface(
                 color = HudPalette.PanelBg,
                 shape = HudPalette.CutPanel,
                 border = BorderStroke(1.5.dp, HudPalette.PanelBorder),
-                modifier = Modifier.weight(0.42f).fillMaxWidth(),
+                modifier = Modifier.weight(0.44f).fillMaxWidth(),
             ) {
                 Column(Modifier.fillMaxSize()) {
                     HazardStripeBar()
                     Column(
-                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                        modifier = Modifier.fillMaxSize().padding(if (compact) 10.dp else 16.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column {
@@ -442,38 +462,30 @@ private fun SplitHomeView(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    "DESTRUCTOR // COMMS",
+                                    "ACCESOS // COMMS",
                                     color = HudPalette.HelldiverYellow,
-                                    fontSize = 11.sp,
+                                    fontSize = if (compact) 10.sp else 11.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontFamily = FontFamily.Monospace,
                                 )
                                 Text(
-                                    "↑ → ↓ ↓ ↓",
-                                    color = HudPalette.TextMuted,
-                                    fontSize = 11.sp,
+                                    state.thermalLabel.uppercase(Locale.ROOT),
+                                    color = HudPalette.OrbitalBlue,
+                                    fontSize = if (compact) 10.sp else 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace,
                                 )
                             }
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
                             Text(
                                 text = state.voice.statusText,
                                 color = HudPalette.TextPrimary,
-                                fontSize = 15.sp,
-                                maxLines = 2,
+                                fontSize = if (compact) 12.sp else 15.sp,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = state.thermalLabel.uppercase(Locale.ROOT),
-                                color = HudPalette.OrbitalBlue,
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                            )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
                                 onClick = { launchCarApp(context, "Google Maps", "com.google.android.apps.maps", Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q="))) },
                                 shape = HudPalette.CutButton,
@@ -483,7 +495,7 @@ private fun SplitHomeView(
                                 ),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("MAPS", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                                Text("MAPS", fontSize = if (compact) 10.sp else 12.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, maxLines = 1)
                             }
                             Button(
                                 onClick = { launchCarApp(context, "Spotify", "com.spotify.music") },
@@ -494,7 +506,7 @@ private fun SplitHomeView(
                                 ),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("SPOTIFY", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                                Text("SPOTIFY", fontSize = if (compact) 10.sp else 12.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, maxLines = 1)
                             }
                             OutlinedButton(
                                 onClick = onOpenApps,
@@ -503,7 +515,7 @@ private fun SplitHomeView(
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = HudPalette.HelldiverYellow),
                                 modifier = Modifier.weight(0.85f),
                             ) {
-                                Text("APPS", fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                Text("APPS", fontSize = if (compact) 10.sp else 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1)
                             }
                         }
                     }
@@ -760,7 +772,7 @@ private data class CarAppShortcut(
 )
 
 @Composable
-private fun CarAppsGridView(context: Context) {
+private fun CarAppsGridView(context: Context, compact: Boolean) {
     val shortcuts = remember {
         listOf(
             CarAppShortcut(
@@ -832,20 +844,20 @@ private fun CarAppsGridView(context: Context) {
         Column(Modifier.fillMaxSize()) {
             HazardStripeBar()
             Column(
-                modifier = Modifier.fillMaxSize().padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize().padding(if (compact) 10.dp else 18.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
             ) {
                 Text(
                     "ACCESOS RÁPIDOS // APPS DEL CARRO",
                     color = HudPalette.HelldiverYellow,
-                    fontSize = 13.sp,
+                    fontSize = if (compact) 11.sp else 13.sp,
                     fontWeight = FontWeight.ExtraBold,
                     fontFamily = FontFamily.Monospace,
                 )
                 shortcuts.chunked(4).forEach { rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth().weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
                     ) {
                         rowItems.forEach { app ->
                             Surface(
@@ -858,7 +870,7 @@ private fun CarAppsGridView(context: Context) {
                                     .clickable { launchCarApp(context, app.name, app.packageName, app.fallbackIntent) },
                             ) {
                                 Column(
-                                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                                    modifier = Modifier.fillMaxSize().padding(if (compact) 6.dp else 12.dp),
                                     verticalArrangement = Arrangement.Center,
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
@@ -866,25 +878,27 @@ private fun CarAppsGridView(context: Context) {
                                         imageVector = app.icon,
                                         contentDescription = app.name,
                                         tint = app.accent,
-                                        modifier = Modifier.size(38.dp),
+                                        modifier = Modifier.size(if (compact) 26.dp else 38.dp),
                                     )
-                                    Spacer(Modifier.height(8.dp))
+                                    Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
                                     Text(
                                         text = app.name,
                                         color = HudPalette.TextPrimary,
-                                        fontSize = 13.sp,
+                                        fontSize = if (compact) 11.sp else 13.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         fontFamily = FontFamily.Monospace,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text(
-                                        text = app.subtitle,
-                                        color = HudPalette.TextMuted,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    if (!compact) {
+                                        Text(
+                                            text = app.subtitle,
+                                            color = HudPalette.TextMuted,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -635,7 +635,8 @@ class ProjectionForegroundService : Service() {
         }
 
         fun stop(ctx: Context) {
-            ctx.startService(Intent(ctx, ProjectionForegroundService::class.java).setAction(ACTION_STOP))
+            // stopService() evita recrear el servicio si ya estaba detenido (eliminaba los "servicio destruido" repetidos).
+            ctx.stopService(Intent(ctx, ProjectionForegroundService::class.java))
         }
 
         fun sendProbe(ctx: Context, forced: DialectDetector.Variant? = null) {
