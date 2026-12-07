@@ -162,6 +162,10 @@ class MainActivity : ComponentActivity() {
                                 ProjectionForegroundService.startTcp(this, h, p, forcedVariant, mode, powerProfile, snifferEnabled)
                             },
                             onStop = { ProjectionForegroundService.stop(this) },
+                            onSendToBackground = {
+                                SessionRepository.log("ℹ app minimizada — el servicio sigue activo en segundo plano")
+                                moveTaskToBack(true)
+                            },
                             onPreviewLocal = ::startLocalPreview,
                             onCopyLogs = ::copyLogsToClipboard,
                             onOpenOverlaySettings = {
@@ -351,6 +355,7 @@ private fun ControlPanelScreen(
     onSendProbe: () -> Unit,
     onStartTcp: (String, Int) -> Unit,
     onStop: () -> Unit,
+    onSendToBackground: () -> Unit,
     onPreviewLocal: () -> Unit,
     onCopyLogs: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
@@ -416,6 +421,7 @@ private fun ControlPanelScreen(
             }
 
             if (state !is SessionState.Idle && state !is SessionState.Closed) {
+                OutlinedButton(onClick = onSendToBackground) { Text("Segundo plano") }
                 OutlinedButton(onClick = onStop) { Text("Detener") }
             }
 
@@ -565,11 +571,11 @@ private fun ConnectionStatusCard(
 ) {
     val (title, badgeColor) = when (state) {
         SessionState.Idle -> "DESCONECTADO" to Color(0xFF6B7280)
-        SessionState.Connecting -> "CONECTANDO ENLACE…" to Color(0xFF38BDF8)
-        SessionState.Detecting -> "ESPERANDO RESPUESTA DE LA RADIO…" to Color(0xFFF59E0B)
-        is SessionState.Handshaking -> "HANDSHAKE (${state.dialect})" to Color(0xFFA78BFA)
+        SessionState.Connecting -> "CONECTANDO…" to Color(0xFF38BDF8)
+        SessionState.Detecting -> "ESPERANDO RADIO…" to Color(0xFFF59E0B)
+        is SessionState.Handshaking -> "HANDSHAKE · ${state.dialect}" to Color(0xFFA78BFA)
         is SessionState.Active -> "CONECTADO · ${state.dialect}" to Color(0xFF22C55E)
-        is SessionState.Closed -> "DESCONECTADO / ERROR" to Color(0xFFEF4444)
+        is SessionState.Closed -> "DESCONECTADO" to Color(0xFFEF4444)
     }
 
     Surface(
@@ -578,12 +584,36 @@ private fun ConnectionStatusCard(
         border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.6f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Box(Modifier.size(10.dp).clip(CircleShape).background(badgeColor))
-                Text("QDLink · Geely Emgrand", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color.White)
-                Spacer(Modifier.weight(1f))
-                Text(title, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, color = badgeColor)
+                Text(
+                    "QDLink · Geely Emgrand",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    color = badgeColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.55f)),
+                ) {
+                    Text(
+                        title,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp,
+                        color = badgeColor,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
             }
 
             val detailText = bridgeStatus ?: hint

@@ -201,26 +201,52 @@ class NeusoftQdLinkSession(
     private fun startTickLoop() {
         tickJob?.cancel()
         tickJob = scope.launch {
+            var silentWarned = false
+            val startedAt = System.nanoTime() / 1_000_000L
             while (isActive) {
                 val p = lock.withLock { proto }
+                var nextDelayMs = 3_000L
                 when {
                     p == Proto.JSON_5A5A -> {
                         sendRaw(buildNewJsonPacket(NEW_TYPE_CMD, """{"CMD":"HEARTBEAT"}"""))
                     }
                     p == Proto.UNKNOWN -> {
+                        val elapsedMs = (System.nanoTime() / 1_000_000L) - startedAt
+                        if (!silentWarned && elapsedMs >= 5_000L) {
+                            silentWarned = true
+                            info("⚠ la radio no responde tras 5 s (¿está en radio normal?). Abre QDLink en la pantalla del carro o reconecta el cable tras 3 s; sigo esperando en segundo plano.")
+                        }
                         if (forcedVariant == DialectDetector.Variant.JSON_5A5A) {
-                            info("→ radio: HEARTBEAT inicial (5A5A)")
+                            appStatusSent++
+                            if (appStatusSent == 1 || appStatusSent % 5 == 0) {
+                                info("→ radio: HEARTBEAT inicial (5A5A), intento #$appStatusSent")
+                            }
                             sendRaw(buildNewJsonPacket(NEW_TYPE_CMD, """{"CMD":"HEARTBEAT"}"""))
-                        } else {
+                        } else if (forcedVariant == DialectDetector.Variant.BIN_512) {
                             appStatusSent++
                             if (appStatusSent == 1 || appStatusSent % 5 == 0) {
                                 info("→ radio: AppStatus (!BIN cmd=1, sdk=${deviceInfo.sdkInt}), intento #$appStatusSent")
                             }
                             sendRaw(buildOldAppStatus(deviceInfo.sdkInt))
+                        } else {
+                            // Modo Auto: alterna !BIN AppStatus y 5A5A HEARTBEAT para despertar ambos tipos de radio.
+                            appStatusSent++
+                            if (appStatusSent % 2 == 1) {
+                                if (appStatusSent == 1 || appStatusSent % 5 == 0) {
+                                    info("→ radio: AppStatus (!BIN cmd=1, sdk=${deviceInfo.sdkInt}), intento #$appStatusSent")
+                                }
+                                sendRaw(buildOldAppStatus(deviceInfo.sdkInt))
+                            } else {
+                                if (appStatusSent == 2) {
+                                    info("→ radio: probando HEARTBEAT (5A5A), intento #$appStatusSent")
+                                }
+                                sendRaw(buildNewJsonPacket(NEW_TYPE_CMD, """{"CMD":"HEARTBEAT"}"""))
+                            }
                         }
+                        if (silentWarned) nextDelayMs = 8_000L
                     }
                 }
-                delay(3_000)
+                delay(nextDelayMs)
             }
         }
     }

@@ -3,6 +3,7 @@ package com.carro.qdlink
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -204,12 +205,11 @@ class ProjectionForegroundService : Service() {
         val info = AccessoryInfo.from(acc)
         SessionRepository.setAccessory(info)
         SessionRepository.log("✔ accesorio detectado: $info", level = LogLevel.SUCCESS)
-        currentAccessory = acc
         val sniffer = if (snifferEnabled) newSniffer().also { it.note("ACCESSORY $info") } else {
             SessionRepository.setSnifferFile(null)
             null
         }
-        startTransport(UsbAoaTransport(this, acc, sniffer), forced, mode, profile)
+        startTransport(UsbAoaTransport(this, acc, sniffer), forced, mode, profile, acc)
     }
 
     private fun startTransport(
@@ -217,8 +217,10 @@ class ProjectionForegroundService : Service() {
         forced: DialectDetector.Variant?,
         mode: ProjectionMode,
         profile: PowerProfile,
+        accessory: UsbAccessory? = null,
     ) {
         stopSession("restart")
+        currentAccessory = accessory
         activeMode = mode
         activeProfile = profile
         transport = t
@@ -292,7 +294,7 @@ class ProjectionForegroundService : Service() {
     private fun hintForState(st: SessionState): String = when (st) {
         SessionState.Idle -> "Listo. Conecta el USB del carro o usa TCP para pruebas."
         SessionState.Connecting -> "Abriendo enlace USB AOA / TCP…"
-        SessionState.Detecting -> "Enlace abierto. Esperando primeros bytes de la radio (si no llegan, prueba 'Enviar saludo' o activa Sniffer)."
+        SessionState.Detecting -> "Enlace USB abierto. Si el carro está en la radio normal, abre QDLink en la pantalla o déjalo en segundo plano."
         is SessionState.Handshaking -> "Protocolo ${st.dialect} detectado. Negociando resolución con la radio…"
         is SessionState.Active -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !Settings.canDrawOverlays(this)) {
             "Sesión activa, pero falta permiso de Superposición para mostrar el Launcher en la pantalla del carro."
@@ -532,14 +534,29 @@ class ProjectionForegroundService : Service() {
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(text))
     }
 
-    private fun buildNotification(text: String): Notification =
-        NotificationCompat.Builder(this, CHANNEL_ID)
+    private fun buildNotification(text: String): Notification {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+        val openIntent = PendingIntent.getActivity(
+            this, 1,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            flags,
+        )
+        val stopIntent = PendingIntent.getService(
+            this, 2,
+            Intent(this, ProjectionForegroundService::class.java).setAction(ACTION_STOP),
+            flags,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("QDLink")
+            .setContentTitle("QDLink · Segundo plano")
             .setContentText(text)
+            .setContentIntent(openIntent)
+            .addAction(0, "Detener", stopIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
+    }
 
     override fun onDestroy() {
         stopSession("service destroyed")
