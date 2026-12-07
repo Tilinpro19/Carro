@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        FASE 0 (descubrimiento): <usb-accessory /> sin atributos acepta CUALQUIER accesorio AOA,
+        para poder capturar los strings reales que anuncia la radio del Emgrand.
+
+        Una vez leídos en la app / log del sniffer (manufacturer, model, version), sustituir por
+        filtros concretos, por ejemplo (valores ILUSTRATIVOS, no verificados):
+            <usb-accessory manufacturer="Neusoft" model="QDriveLink" />
+            <usb-accessory manufacturer="Geely" model="QDLink" />
+    -->
+    <usb-accessory />
+</resources>

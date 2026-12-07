@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qdlink_gesture_service_label">QDLink · Control táctil del auto</string>
+    <string name="qdlink_gesture_service_description">Permite que la pantalla del vehículo controle apps de terceros mostradas en la proyección. No lee el contenido de la pantalla.</string>
+</resources>
