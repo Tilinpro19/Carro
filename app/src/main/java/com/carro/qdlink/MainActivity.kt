@@ -53,7 +53,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -79,7 +78,7 @@ import com.carro.qdlink.ui.launcher.VoiceCommandController
 
 private enum class LogFilter(val label: String) {
     ALL("Todo"),
-    ERRORS("Errores/Avisos"),
+    ERRORS("Errores"),
     FRAMES("Tramas"),
 }
 
@@ -90,8 +89,11 @@ private data class PermissionStatus(
 )
 
 /**
- * Panel de control en el teléfono: diagnóstico de conexión USB/TCP, permisos del sistema,
- * selector de modo/protocolo, vista previa local del launcher y visor de logs en vivo.
+ * Pantalla principal simplificada en el teléfono:
+ *  - Estado claro de conexión al carro + pasos sencillos.
+ *  - Guía integrada de qué hace cada botón y permiso.
+ *  - Opciones avanzadas (protocolo, sniffer, TCP) plegadas por defecto.
+ *  - Consola de logs en vivo siempre visible.
  */
 class MainActivity : ComponentActivity() {
 
@@ -126,7 +128,7 @@ class MainActivity : ComponentActivity() {
             if (granted && acc != null) {
                 ProjectionForegroundService.startUsb(context, acc, forcedVariant, mode, powerProfile, snifferEnabled)
             } else if (!granted) {
-                SessionRepository.setConnectionHint("Permiso USB denegado. Pulsa 'Conectar USB' y acepta el permiso.")
+                SessionRepository.setConnectionHint("Permiso USB denegado. Toca 'Conectar al carro' y acepta el permiso.")
             }
         }
     }
@@ -296,14 +298,13 @@ class MainActivity : ComponentActivity() {
                     level = LogLevel.WARN,
                 )
                 SessionRepository.setConnectionHint(
-                    "El teléfono detecta el USB en modo Host en lugar de Accesorio AOA. " +
+                    "El teléfono detecta el USB en modo Host en lugar de Accesorio. " +
                         "Prueba otro cable de datos o abre QDLink en la pantalla del carro."
                 )
             } else {
                 SessionRepository.log("⚠ no hay accesorio USB conectado", level = LogLevel.WARN)
                 SessionRepository.setConnectionHint(
-                    "No se detecta accesorio USB AOA. Verifica que el cable sea de datos (no solo carga) " +
-                        "y que la radio del carro esté en la app QDLink / Mirroring."
+                    "No se detecta el carro por USB. Conecta un cable de datos y abre la app QDLink en la pantalla del carro."
                 )
             }
             return
@@ -325,7 +326,7 @@ class MainActivity : ComponentActivity() {
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0),
         )
         SessionRepository.log("solicitando permiso USB para ${acc.model ?: acc.manufacturer ?: "AOA"}")
-        SessionRepository.setConnectionHint("Acepta el diálogo de permiso USB del sistema para iniciar la conexión.")
+        SessionRepository.setConnectionHint("Acepta el permiso USB que aparece en pantalla para conectar.")
         usbManager.requestPermission(acc, pi)
     }
 
@@ -374,10 +375,12 @@ private fun ControlPanelScreen(
     var host by remember { mutableStateOf("127.0.0.1") }
     var port by remember { mutableStateOf("5000") }
     var showAdvanced by remember { mutableStateOf(false) }
+    var showHelp by remember { mutableStateOf(false) }
     var logFilter by remember { mutableStateOf(LogFilter.ALL) }
     var autoScroll by remember { mutableStateOf(true) }
     val listState = rememberLazyListState()
 
+    val isRunning = state !is SessionState.Idle && state !is SessionState.Closed
     val filteredLogs = remember(logEntries, logFilter) {
         when (logFilter) {
             LogFilter.ALL -> logEntries
@@ -393,7 +396,7 @@ private fun ControlPanelScreen(
     }
 
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Cabecera + Estado visual de conexión
+        // 1. Tarjeta principal de estado (clara y sin texto amontonado)
         ConnectionStatusCard(
             state = state,
             hint = hint,
@@ -405,50 +408,88 @@ private fun ControlPanelScreen(
             snifferPath = sniffer,
         )
 
-        // Acciones principales
+        // 2. Botón principal grande + acciones claras
+        if (!isRunning) {
+            Button(
+                onClick = onScanUsb,
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+            ) {
+                Text("Conectar al carro (USB)", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onSendToBackground,
+                    modifier = Modifier.weight(1f).height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+                ) {
+                    Text("Segundo plano", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+                OutlinedButton(
+                    onClick = onStop,
+                    modifier = Modifier.height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.7f)),
+                ) {
+                    Text("Detener", color = Color(0xFFFCA5A5), fontSize = 13.sp)
+                }
+            }
+        }
+
+        // 3. Acciones secundarias simples
         Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Button(
-                onClick = onScanUsb,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
-            ) { Text("Conectar USB") }
-
             if (state is SessionState.Detecting || state is SessionState.Handshaking) {
-                OutlinedButton(onClick = onSendProbe) { Text("Enviar saludo") }
+                OutlinedButton(onClick = onSendProbe) { Text("Reintentar saludo", fontSize = 12.sp) }
             }
-
-            if (state !is SessionState.Idle && state !is SessionState.Closed) {
-                OutlinedButton(onClick = onSendToBackground) { Text("Segundo plano") }
-                OutlinedButton(onClick = onStop) { Text("Detener") }
+            OutlinedButton(onClick = onPreviewLocal) { Text("Probar pantalla", fontSize = 12.sp) }
+            TextButton(onClick = { showHelp = !showHelp }) {
+                Text(if (showHelp) "Ocultar guía" else "¿Qué hace cada botón?", fontSize = 12.sp)
             }
-
-            OutlinedButton(onClick = onPreviewLocal) { Text("Vista previa") }
-
-            FilterChip(
-                selected = snifferEnabled,
-                onClick = onSnifferToggle,
-                label = { Text(if (snifferEnabled) "Sniffer ON" else "Sniffer OFF") },
-            )
-
             TextButton(onClick = { showAdvanced = !showAdvanced }) {
-                Text(if (showAdvanced) "Ocultar ajustes ▲" else "Ajustes / TCP ▼")
+                Text(if (showAdvanced) "Ocultar avanzadas ▲" else "Avanzadas ▼", fontSize = 12.sp)
             }
         }
 
-        // Permisos rápidos con indicador visual
+        // 4. Permisos del teléfono (solo lo esencial, con estado visual claro)
         Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             PermissionBadgeButton("Superposición", permStatus.overlay, onOpenOverlaySettings)
-            PermissionBadgeButton("Accesibilidad", permStatus.accessibility, onOpenAccessibilitySettings)
-            PermissionBadgeButton("Media/Notif", permStatus.notificationListener, onOpenNotifListenerSettings)
+            PermissionBadgeButton("Táctil (Accesib.)", permStatus.accessibility, onOpenAccessibilitySettings)
+            PermissionBadgeButton("Música (Notif.)", permStatus.notificationListener, onOpenNotifListenerSettings)
         }
 
-        // Ajustes avanzados desplegables (Modo, Energía, Protocolo, TCP)
+        // 5. Guía rápida desplegable (explica cada botón en español sencillo)
+        if (showHelp) {
+            Surface(
+                color = Color(0xFF141B29),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, Color(0xFF2B3A55)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Guía rápida de botones", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF93C5FD))
+                    HelpLine("Conectar al carro (USB)", "Busca el cable USB conectado a la radio del carro e inicia la conexión.")
+                    HelpLine("Segundo plano", "Minimiza la app y deja la conexión esperando en la notificación sin estorbar.")
+                    HelpLine("Reintentar saludo", "Envía manualmente un mensaje inicial si la radio se quedó esperando.")
+                    HelpLine("Probar pantalla", "Muestra cómo se verá el menú del carro en tu teléfono (sin conectar el cable).")
+                    HelpLine("Superposición", "Permiso obligatorio para proyectar la pantalla sobre el display del carro.")
+                    HelpLine("Táctil (Accesib.)", "Permite que al tocar la pantalla del carro responda en el teléfono.")
+                    HelpLine("Música (Notif.)", "Permite ver el título de la canción y pausar/cambiar pista.")
+                    HelpLine("Avanzadas", "Opciones técnicas (modo de video, protocolo, sniffer de diagnóstico y TCP).")
+                }
+            }
+        }
+
+        // 6. Opciones avanzadas desplegables (ocultas por defecto para mantener la pantalla simple)
         if (showAdvanced) {
             Surface(
                 color = Color(0xFF161B24),
@@ -457,47 +498,48 @@ private fun ControlPanelScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Modo y Energía", fontSize = 11.sp, color = Color(0xFF9CA3AF))
+                    Text("Modo, energía y sniffer", fontSize = 11.sp, color = Color(0xFF9CA3AF))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         FilterChip(mode == ProjectionMode.LAUNCHER, { onModeChange(ProjectionMode.LAUNCHER) }, { Text("Launcher") })
-                        FilterChip(mode == ProjectionMode.DIAGNOSTIC, { onModeChange(ProjectionMode.DIAGNOSTIC) }, { Text("Test Video/Táctil") })
+                        FilterChip(mode == ProjectionMode.DIAGNOSTIC, { onModeChange(ProjectionMode.DIAGNOSTIC) }, { Text("Test Video") })
                         FilterChip(mode == ProjectionMode.AA_BRIDGE, { onModeChange(ProjectionMode.AA_BRIDGE) }, { Text("Puente AA") })
-                        PowerProfile.entries.forEach { p ->
-                            FilterChip(powerProfile == p, { onPowerProfileChange(p) }, { Text(p.label) })
-                        }
+                        FilterChip(snifferEnabled, onSnifferToggle, { Text(if (snifferEnabled) "Sniffer: ON" else "Sniffer: OFF") })
                     }
 
-                    Text("Protocolo QDLink", fontSize = 11.sp, color = Color(0xFF9CA3AF))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        FilterChip(forced == null, { onForcedChange(null) }, { Text("Auto") })
+                        PowerProfile.entries.forEach { p ->
+                            FilterChip(powerProfile == p, { onPowerProfileChange(p) }, { Text(p.label) })
+                        }
+                        FilterChip(forced == null, { onForcedChange(null) }, { Text("Proto: Auto") })
                         DialectDetector.Variant.entries.forEach { v ->
                             FilterChip(forced == v, { onForcedChange(v) }, { Text(v.name) })
                         }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(host, { host = it }, Modifier.width(150.dp), label = { Text("Host TCP") }, singleLine = true)
-                        OutlinedTextField(port, { port = it.filter(Char::isDigit) }, Modifier.width(92.dp), label = { Text("Puerto") }, singleLine = true)
+                        OutlinedTextField(host, { host = it }, Modifier.width(140.dp), label = { Text("Host TCP") }, singleLine = true)
+                        OutlinedTextField(port, { port = it.filter(Char::isDigit) }, Modifier.width(86.dp), label = { Text("Puerto") }, singleLine = true)
                         OutlinedButton(onClick = { onStartTcp(host, port.toIntOrNull() ?: 5000) }) {
-                            Text("Conectar TCP")
+                            Text("TCP")
                         }
                     }
                 }
             }
         }
 
-        // Barra de filtros y acciones del log
+        // 7. Barra de filtros y acciones del registro (logs)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Text("Logs:", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF9CA3AF))
             LogFilter.entries.forEach { f ->
                 val count = when (f) {
                     LogFilter.ALL -> logEntries.size
@@ -513,13 +555,13 @@ private fun ControlPanelScreen(
             FilterChip(
                 selected = autoScroll,
                 onClick = { autoScroll = !autoScroll },
-                label = { Text("Auto-scroll", fontSize = 11.sp) },
+                label = { Text("Auto", fontSize = 11.sp) },
             )
             OutlinedButton(onClick = onCopyLogs) { Text("Copiar", fontSize = 11.sp) }
             OutlinedButton(onClick = { SessionRepository.clearLog() }) { Text("Limpiar", fontSize = 11.sp) }
         }
 
-        // Consola de logs en vivo coloreada por nivel
+        // 8. Consola de logs en vivo siempre visible
         Surface(
             color = Color(0xFF090B0E),
             shape = RoundedCornerShape(10.dp),
@@ -528,7 +570,11 @@ private fun ControlPanelScreen(
         ) {
             if (filteredLogs.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Sin eventos aún. Conecta el USB o pulsa 'Conectar USB'.", color = Color(0xFF6B7280), fontSize = 12.sp)
+                    Text(
+                        "Sin eventos aún. Conecta el cable USB y pulsa 'Conectar al carro'.",
+                        color = Color(0xFF6B7280),
+                        fontSize = 12.sp,
+                    )
                 }
             } else {
                 LazyColumn(
@@ -556,6 +602,16 @@ private fun ControlPanelScreen(
             }
         }
     }
+}
+
+@Composable
+private fun HelpLine(title: String, desc: String) {
+    Text(
+        text = "• $title: $desc",
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        color = Color(0xFFD1D5DB),
+    )
 }
 
 @Composable
@@ -622,7 +678,7 @@ private fun ConnectionStatusCard(
             }
 
             Text(
-                "USB: ${accessory?.let { "${it.manufacturer ?: "?"} / ${it.model ?: "?"}" } ?: "Sin accesorio"} · BT: $btSummary",
+                "USB: ${accessory?.let { "${it.manufacturer ?: "?"} / ${it.model ?: "?"}" } ?: "Sin cable"} · BT: $btSummary",
                 fontSize = 11.sp,
                 color = Color(0xFF9CA3AF),
                 maxLines = 1,
