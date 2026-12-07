@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ActivityInfo
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.net.Uri
@@ -16,6 +17,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -230,9 +232,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startLocalPreview() {
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         previewMedia = ActiveMediaController(this).also { it.start() }
         previewVoice = VoiceCommandController(this, onAction = { action ->
-            SessionRepository.log("preview voz → $action")
+            SessionRepository.log("modo carro voz → $action")
         })
         localPreview = true
     }
@@ -241,6 +245,8 @@ class MainActivity : ComponentActivity() {
         previewMedia?.stop(); previewMedia = null
         previewVoice?.destroy(); previewVoice = null
         localPreview = false
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun copyLogsToClipboard() {
@@ -270,7 +276,7 @@ class MainActivity : ComponentActivity() {
             OutlinedButton(
                 onClick = onClose,
                 modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-            ) { Text("Salir preview") }
+            ) { Text("USB / Logs") }
         }
     }
 
@@ -408,21 +414,30 @@ private fun ControlPanelScreen(
             snifferPath = sniffer,
         )
 
-        // 2. Botón principal grande + acciones claras
+        // 2. Acciones principales: usar directo sin radio O conectar por USB
+        Button(
+            onClick = onPreviewLocal,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEAB308), contentColor = Color(0xFF0A0B0D)),
+        ) {
+            Text("Abrir Modo Carro (sin radio · Maps / Spotify)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        }
+
         if (!isRunning) {
-            Button(
+            OutlinedButton(
                 onClick = onScanUsb,
-                modifier = Modifier.fillMaxWidth().height(46.dp),
+                modifier = Modifier.fillMaxWidth().height(42.dp),
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+                border = BorderStroke(1.dp, Color(0xFF3B82F6)),
             ) {
-                Text("Conectar al carro (USB)", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text("Conectar a la radio por USB (opcional)", color = Color(0xFF93C5FD), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = onSendToBackground,
-                    modifier = Modifier.weight(1f).height(44.dp),
+                    modifier = Modifier.weight(1f).height(42.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
                 ) {
@@ -430,11 +445,11 @@ private fun ControlPanelScreen(
                 }
                 OutlinedButton(
                     onClick = onStop,
-                    modifier = Modifier.height(44.dp),
+                    modifier = Modifier.height(42.dp),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.7f)),
                 ) {
-                    Text("Detener", color = Color(0xFFFCA5A5), fontSize = 13.sp)
+                    Text("Detener USB", color = Color(0xFFFCA5A5), fontSize = 13.sp)
                 }
             }
         }
@@ -448,7 +463,6 @@ private fun ControlPanelScreen(
             if (state is SessionState.Detecting || state is SessionState.Handshaking) {
                 OutlinedButton(onClick = onSendProbe) { Text("Reintentar saludo", fontSize = 12.sp) }
             }
-            OutlinedButton(onClick = onPreviewLocal) { Text("Probar pantalla", fontSize = 12.sp) }
             TextButton(onClick = { showHelp = !showHelp }) {
                 Text(if (showHelp) "Ocultar guía" else "¿Qué hace cada botón?", fontSize = 12.sp)
             }
@@ -477,14 +491,11 @@ private fun ControlPanelScreen(
             ) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Guía rápida de botones", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF93C5FD))
-                    HelpLine("Conectar al carro (USB)", "Busca el cable USB conectado a la radio del carro e inicia la conexión.")
-                    HelpLine("Segundo plano", "Minimiza la app y deja la conexión esperando en la notificación sin estorbar.")
-                    HelpLine("Reintentar saludo", "Envía manualmente un mensaje inicial si la radio se quedó esperando.")
-                    HelpLine("Probar pantalla", "Muestra cómo se verá el menú del carro en tu teléfono (sin conectar el cable).")
-                    HelpLine("Superposición", "Permiso obligatorio para proyectar la pantalla sobre el display del carro.")
-                    HelpLine("Táctil (Accesib.)", "Permite que al tocar la pantalla del carro responda en el teléfono.")
-                    HelpLine("Música (Notif.)", "Permite ver el título de la canción y pausar/cambiar pista.")
-                    HelpLine("Avanzadas", "Opciones técnicas (modo de video, protocolo, sniffer de diagnóstico y TCP).")
+                    HelpLine("Abrir Modo Carro", "Abre el tablero en horizontal con accesos directos a Maps, Waze, Spotify, YouTube Music y llamadas, sin necesitar la radio.")
+                    HelpLine("Conectar a la radio (USB)", "Opcional: proyecta el tablero hacia la pantalla del carro por cable USB.")
+                    HelpLine("Segundo plano", "Minimiza la app y deja la conexión USB esperando en la notificación.")
+                    HelpLine("Superposición / Táctil / Música", "Permisos para proyectar en la radio, controlar toques y ver la canción actual.")
+                    HelpLine("Avanzadas", "Opciones técnicas (protocolo, sniffer de diagnóstico y TCP).")
                 }
             }
         }

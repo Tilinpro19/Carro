@@ -1,9 +1,12 @@
 package com.carro.qdlink.ui.launcher
 
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.BatteryManager
+import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Call
@@ -32,10 +36,13 @@ import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledIconButton
@@ -73,7 +80,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-enum class LauncherTab { HOME, MAP, MEDIA, PHONE, DIAGNOSTIC }
+enum class LauncherTab { HOME, APPS, MAP, MEDIA, PHONE, DIAGNOSTIC }
 
 data class LauncherUiState(
     val selectedTab: LauncherTab = LauncherTab.HOME,
@@ -205,7 +212,9 @@ fun AutomotiveLauncherScreen(
                         onPrevious = onPrevious,
                         onVoiceClick = onVoiceClick,
                         onSpeakDemo = onSpeakDemo,
+                        onOpenApps = { onSelectTab(LauncherTab.APPS) },
                     )
+                    LauncherTab.APPS -> CarAppsGridView(context = context)
                     LauncherTab.MAP -> MapPanel(
                         activeDestination = state.activeDestination,
                         modifier = Modifier
@@ -294,9 +303,12 @@ private fun SidebarRail(
         }
 
         // Botones tácticos de navegación
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             RailButton(Icons.Default.Dashboard, "HUD", selectedTab == LauncherTab.HOME) {
                 onSelectTab(LauncherTab.HOME)
+            }
+            RailButton(Icons.Default.Apps, "APPS", selectedTab == LauncherTab.APPS) {
+                onSelectTab(LauncherTab.APPS)
             }
             RailButton(Icons.Default.Map, "MAPA", selectedTab == LauncherTab.MAP) {
                 onSelectTab(LauncherTab.MAP)
@@ -379,7 +391,9 @@ private fun SplitHomeView(
     onPrevious: () -> Unit,
     onVoiceClick: () -> Unit,
     onSpeakDemo: () -> Unit,
+    onOpenApps: () -> Unit,
 ) {
+    val context = LocalContext.current
     Row(
         modifier = Modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -459,9 +473,9 @@ private fun SplitHomeView(
                                 fontWeight = FontWeight.Bold,
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                onClick = onVoiceClick,
+                                onClick = { launchCarApp(context, "Google Maps", "com.google.android.apps.maps", Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q="))) },
                                 shape = HudPalette.CutButton,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = HudPalette.HelldiverYellow,
@@ -469,16 +483,27 @@ private fun SplitHomeView(
                                 ),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("DESPLEGAR VOZ", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                                Text("MAPS", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                            }
+                            Button(
+                                onClick = { launchCarApp(context, "Spotify", "com.spotify.music") },
+                                shape = HudPalette.CutButton,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF1DB954),
+                                    contentColor = Color.Black,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("SPOTIFY", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
                             }
                             OutlinedButton(
-                                onClick = onSpeakDemo,
+                                onClick = onOpenApps,
                                 shape = HudPalette.CutButton,
                                 border = BorderStroke(1.dp, HudPalette.HelldiverYellow.copy(alpha = 0.7f)),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = HudPalette.HelldiverYellow),
-                                modifier = Modifier.weight(0.75f),
+                                modifier = Modifier.weight(0.85f),
                             ) {
-                                Text("TEST", fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                Text("APPS", fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                             }
                         }
                     }
@@ -722,6 +747,163 @@ private fun PhoneQuickDialView(
                 }
             }
         }
+    }
+}
+
+private data class CarAppShortcut(
+    val name: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val accent: Color,
+    val packageName: String? = null,
+    val fallbackIntent: Intent? = null,
+)
+
+@Composable
+private fun CarAppsGridView(context: Context) {
+    val shortcuts = remember {
+        listOf(
+            CarAppShortcut(
+                name = "GOOGLE MAPS",
+                subtitle = "Navegación GPS",
+                icon = Icons.Default.Map,
+                accent = Color(0xFF4285F4),
+                packageName = "com.google.android.apps.maps",
+                fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=")),
+            ),
+            CarAppShortcut(
+                name = "WAZE",
+                subtitle = "Tráfico y rutas",
+                icon = Icons.Default.Navigation,
+                accent = Color(0xFF33CCFF),
+                packageName = "com.waze",
+            ),
+            CarAppShortcut(
+                name = "SPOTIFY",
+                subtitle = "Música y podcasts",
+                icon = Icons.Default.MusicNote,
+                accent = Color(0xFF1DB954),
+                packageName = "com.spotify.music",
+            ),
+            CarAppShortcut(
+                name = "YT MUSIC",
+                subtitle = "YouTube Music",
+                icon = Icons.Default.PlayCircle,
+                accent = Color(0xFFFF0033),
+                packageName = "com.google.android.apps.youtube.music",
+            ),
+            CarAppShortcut(
+                name = "YOUTUBE",
+                subtitle = "Videos",
+                icon = Icons.Default.PlayArrow,
+                accent = Color(0xFFEF4444),
+                packageName = "com.google.android.youtube",
+            ),
+            CarAppShortcut(
+                name = "WHATSAPP",
+                subtitle = "Mensajes",
+                icon = Icons.Default.Sms,
+                accent = Color(0xFF25D366),
+                packageName = "com.whatsapp",
+            ),
+            CarAppShortcut(
+                name = "TELÉFONO",
+                subtitle = "Llamadas",
+                icon = Icons.Default.Call,
+                accent = HudPalette.HelldiverYellow,
+                fallbackIntent = Intent(Intent.ACTION_DIAL),
+            ),
+            CarAppShortcut(
+                name = "BLUETOOTH",
+                subtitle = "Audio del carro",
+                icon = Icons.Default.Bluetooth,
+                accent = HudPalette.OrbitalBlue,
+                fallbackIntent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+            ),
+        )
+    }
+
+    Surface(
+        color = HudPalette.PanelBg,
+        shape = HudPalette.CutPanel,
+        border = BorderStroke(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.75f)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            HazardStripeBar()
+            Column(
+                modifier = Modifier.fillMaxSize().padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "ACCESOS RÁPIDOS // APPS DEL CARRO",
+                    color = HudPalette.HelldiverYellow,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace,
+                )
+                shortcuts.chunked(4).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        rowItems.forEach { app ->
+                            Surface(
+                                color = Color(0xFF1A1F29),
+                                shape = HudPalette.CutButton,
+                                border = BorderStroke(1.5.dp, app.accent.copy(alpha = 0.7f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clickable { launchCarApp(context, app.name, app.packageName, app.fallbackIntent) },
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Icon(
+                                        imageVector = app.icon,
+                                        contentDescription = app.name,
+                                        tint = app.accent,
+                                        modifier = Modifier.size(38.dp),
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = app.name,
+                                        color = HudPalette.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = app.subtitle,
+                                        color = HudPalette.TextMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun launchCarApp(context: Context, label: String, packageName: String?, fallback: Intent? = null) {
+    val intent = packageName?.let { context.packageManager.getLaunchIntentForPackage(it) } ?: fallback
+    if (intent == null) {
+        Toast.makeText(context, "$label no está instalada en este teléfono", Toast.LENGTH_SHORT).show()
+        return
+    }
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }.onFailure {
+        Toast.makeText(context, "No se pudo abrir $label", Toast.LENGTH_SHORT).show()
     }
 }
 
