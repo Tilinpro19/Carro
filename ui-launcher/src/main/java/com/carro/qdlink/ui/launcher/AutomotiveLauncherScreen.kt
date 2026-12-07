@@ -1,8 +1,14 @@
 package com.carro.qdlink.ui.launcher
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.provider.Settings
@@ -13,6 +19,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,7 +34,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
@@ -35,7 +44,8 @@ import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.LocalGasStation
+import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
@@ -43,6 +53,7 @@ import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Sms
@@ -57,6 +68,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,16 +79,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.carro.qdlink.core.audio.BluetoothAudioStatus
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -95,7 +112,7 @@ data class LauncherUiState(
     val thermalLabel: String = "Térmico: Normal",
 )
 
-// Paleta táctica Helldivers 2 (Super Tierra: amarillo táctico, negro blindaje y azul orbital).
+// Conservado por compatibilidad con MapPanel.kt
 internal object HudPalette {
     val VoidBg = Color(0xFF0A0B0D)
     val RailBg = Color(0xFF101216)
@@ -111,43 +128,33 @@ internal object HudPalette {
     val CutButton = CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp, topEnd = 2.dp, bottomStart = 2.dp)
 }
 
-/** Franja diagonal de advertencia estilo Super Tierra (amarillo / negro). */
-@Composable
-internal fun HazardStripeBar(modifier: Modifier = Modifier) {
-    Canvas(modifier.height(5.dp).fillMaxWidth().background(HudPalette.VoidBg)) {
-        val stripeW = 14f
-        var x = -size.height
-        while (x < size.width + size.height) {
-            drawLine(
-                color = HudPalette.HelldiverYellow,
-                start = Offset(x, size.height),
-                end = Offset(x + size.height * 1.6f, 0f),
-                strokeWidth = stripeW * 0.55f,
-            )
-            x += stripeW
-        }
-    }
-}
-
-/** Emblema vectorial minimalista estilo alas tácticas de Helldivers. */
-@Composable
-private fun HelldiverWingEmblem(modifier: Modifier = Modifier) {
-    Canvas(modifier.size(width = 58.dp, height = 14.dp)) {
-        val mid = size.width / 2f
-        val y1 = 3f
-        val y2 = 9f
-        // Alas izquierda y derecha
-        drawLine(HudPalette.HelldiverYellow, Offset(2f, y1), Offset(mid - 8f, y1), strokeWidth = 3f)
-        drawLine(HudPalette.HelldiverYellow, Offset(8f, y2), Offset(mid - 8f, y2), strokeWidth = 2.5f)
-        drawLine(HudPalette.HelldiverYellow, Offset(mid + 8f, y1), Offset(size.width - 2f, y1), strokeWidth = 3f)
-        drawLine(HudPalette.HelldiverYellow, Offset(mid + 8f, y2), Offset(size.width - 8f, y2), strokeWidth = 2.5f)
-        // Núcleo central
-        drawCircle(HudPalette.TextPrimary, radius = 4.5f, center = Offset(mid, size.height / 2f))
-    }
+// Paleta Android Auto Coolwalk (oscuro moderno, tarjetas redondeadas, acentos Maps + Spotify)
+private object Coolwalk {
+    val Bg = Color(0xFF0B0E14)
+    val DockBg = Color(0xFF12161F)
+    val CardBg = Color(0xFF181E2A)
+    val CardBorder = Color(0xFF283244)
+    val MapsBlue = Color(0xFF4285F4)
+    val MapsGreen = Color(0xFF34A853)
+    val WazeCyan = Color(0xFF33CCFF)
+    val SpotifyGreen = Color(0xFF1DB954)
+    val AssistantBlue = Color(0xFF8AB4F8)
+    val DangerRed = Color(0xFFEF4444)
+    val TextPrimary = Color(0xFFF8FAFC)
+    val TextSecondary = Color(0xFF94A3B8)
+    val CardShape = RoundedCornerShape(22.dp)
+    val PillShape = RoundedCornerShape(999.dp)
 }
 
 /**
- * Interfaz automotriz con estética táctica **Helldivers 2** (Fase 5 — Camino A) en Jetpack Compose.
+ * Clon estilo **Android Auto (Coolwalk)** en Jetpack Compose:
+ * - Barra lateral izquierda con reloj, batería/BT, accesos rápidos (Maps, Spotify, Waze, Teléfono),
+ *   cajón de apps y micrófono de voz.
+ * - Pantalla principal dividida tipo Coolwalk:
+ *   • Tarjeta principal de navegación **Google Maps / Waze** con velocímetro GPS real y accesos
+ *     directos para abrir Google Maps real (sin reemplazarlo por un mapa propio).
+ *   • Tarjeta de **Spotify / Multimedia** con carátula real, controles grandes y acceso directo.
+ *   • Tarjeta inferior de **Asistente / Accesos rápidos**.
  */
 @Composable
 fun AutomotiveLauncherScreen(
@@ -162,30 +169,31 @@ fun AutomotiveLauncherScreen(
     val context = LocalContext.current
     var clock by remember { mutableStateOf(formatTime()) }
     var batteryPct by remember { mutableIntStateOf(readBatteryPct(context)) }
+    val speedKmh = rememberGpsSpeedKmh(context)
 
     LaunchedEffect(Unit) {
         while (true) {
             clock = formatTime()
             batteryPct = readBatteryPct(context)
-            delay(60_000)
+            delay(30_000)
         }
     }
 
     MaterialTheme(
         colorScheme = darkColorScheme(
-            background = HudPalette.VoidBg,
-            surface = HudPalette.PanelBg,
-            primary = HudPalette.HelldiverYellow,
+            background = Coolwalk.Bg,
+            surface = Coolwalk.CardBg,
+            primary = Coolwalk.MapsBlue,
         )
     ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(HudPalette.VoidBg),
+                .background(Coolwalk.Bg),
         ) {
             val compact = maxHeight < 500.dp
             Row(modifier = Modifier.fillMaxSize()) {
-                SidebarRail(
+                CoolwalkDock(
                     clock = clock,
                     batteryPct = batteryPct,
                     bluetoothConnected = state.bluetooth.a2dpConnected,
@@ -193,49 +201,44 @@ fun AutomotiveLauncherScreen(
                     listening = state.voice.listening,
                     compact = compact,
                     onSelectTab = onSelectTab,
+                    onOpenMaps = { openGoogleMaps(context, state.activeDestination) },
+                    onOpenSpotify = { launchCarApp(context, "Spotify", "com.spotify.music") },
+                    onOpenWaze = { launchCarApp(context, "Waze", "com.waze") },
                     onVoiceClick = onVoiceClick,
-                )
-
-                // Divisoria vertical amarilla táctica
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .background(HudPalette.HelldiverYellow.copy(alpha = 0.65f)),
                 )
 
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .padding(if (compact) 8.dp else 14.dp),
+                        .padding(if (compact) 10.dp else 16.dp),
                 ) {
                     when (state.selectedTab) {
-                        LauncherTab.HOME -> SplitHomeView(
+                        LauncherTab.HOME, LauncherTab.MAP -> CoolwalkDashboard(
                             state = state,
+                            speedKmh = speedKmh,
                             compact = compact,
                             onPlayPause = onPlayPause,
                             onNext = onNext,
                             onPrevious = onPrevious,
                             onVoiceClick = onVoiceClick,
-                            onSpeakDemo = onSpeakDemo,
                             onOpenApps = { onSelectTab(LauncherTab.APPS) },
+                            onOpenPhone = { onSelectTab(LauncherTab.PHONE) },
+                            onOpenMedia = { onSelectTab(LauncherTab.MEDIA) },
                         )
-                        LauncherTab.APPS -> CarAppsGridView(context = context, compact = compact)
-                        LauncherTab.MAP -> MapPanel(
-                            activeDestination = state.activeDestination,
-                            modifier = Modifier
-                                .clip(HudPalette.CutPanel)
-                                .border(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.7f), HudPalette.CutPanel),
-                        )
-                        LauncherTab.MEDIA -> MediaFullView(
+                        LauncherTab.APPS -> CoolwalkAppsGrid(context = context, compact = compact, onSelectTab = onSelectTab)
+                        LauncherTab.MEDIA -> CoolwalkMediaFullView(
                             nowPlaying = state.nowPlaying,
+                            compact = compact,
                             onPlayPause = onPlayPause,
                             onNext = onNext,
                             onPrevious = onPrevious,
+                            onOpenSpotify = { launchCarApp(context, "Spotify", "com.spotify.music") },
+                            onOpenYtMusic = { launchCarApp(context, "YouTube Music", "com.google.android.apps.youtube.music") },
                         )
-                        LauncherTab.PHONE -> PhoneQuickDialView(
+                        LauncherTab.PHONE -> CoolwalkPhoneView(
                             bluetooth = state.bluetooth,
+                            compact = compact,
                             onDial = { number ->
                                 val i = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).apply {
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -247,8 +250,8 @@ fun AutomotiveLauncherScreen(
                             resolutionLabel = state.resolutionLabel,
                             thermalLabel = state.thermalLabel,
                             modifier = Modifier
-                                .clip(HudPalette.CutPanel)
-                                .border(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.7f), HudPalette.CutPanel),
+                                .clip(Coolwalk.CardShape)
+                                .border(1.dp, Coolwalk.CardBorder, Coolwalk.CardShape),
                         )
                     }
                 }
@@ -258,7 +261,7 @@ fun AutomotiveLauncherScreen(
 }
 
 @Composable
-private fun SidebarRail(
+private fun CoolwalkDock(
     clock: String,
     batteryPct: Int,
     bluetoothConnected: Boolean,
@@ -266,400 +269,324 @@ private fun SidebarRail(
     listening: Boolean,
     compact: Boolean,
     onSelectTab: (LauncherTab) -> Unit,
+    onOpenMaps: () -> Unit,
+    onOpenSpotify: () -> Unit,
+    onOpenWaze: () -> Unit,
     onVoiceClick: () -> Unit,
 ) {
     Column(
         modifier = Modifier
-            .width(if (compact) 76.dp else 96.dp)
+            .width(if (compact) 74.dp else 88.dp)
             .fillMaxHeight()
-            .background(HudPalette.RailBg)
-            .padding(vertical = if (compact) 6.dp else 12.dp),
+            .background(Coolwalk.DockBg)
+            .padding(vertical = if (compact) 8.dp else 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Bloque reloj + insignia Super Tierra
+        // Reloj y estado (estilo Android Auto)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (!compact) {
-                HelldiverWingEmblem()
-                Spacer(Modifier.height(4.dp))
-            }
             Text(
                 text = clock,
-                color = HudPalette.HelldiverYellow,
-                fontSize = if (compact) 16.sp else 23.sp,
-                fontWeight = FontWeight.ExtraBold,
-                fontFamily = FontFamily.Monospace,
+                color = Coolwalk.TextPrimary,
+                fontSize = if (compact) 16.sp else 20.sp,
+                fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Icon(
                     Icons.Default.Bluetooth,
-                    contentDescription = "Bluetooth",
-                    tint = if (bluetoothConnected) HudPalette.OrbitalBlue else Color(0xFF4B5563),
-                    modifier = Modifier.size(if (compact) 12.dp else 15.dp),
+                    contentDescription = "BT",
+                    tint = if (bluetoothConnected) Coolwalk.AssistantBlue else Color(0xFF475569),
+                    modifier = Modifier.size(if (compact) 12.dp else 14.dp),
                 )
                 Icon(
                     Icons.Default.BatteryStd,
                     contentDescription = "Batería",
-                    tint = HudPalette.HelldiverYellow,
-                    modifier = Modifier.size(if (compact) 12.dp else 15.dp),
+                    tint = Coolwalk.TextSecondary,
+                    modifier = Modifier.size(if (compact) 12.dp else 14.dp),
                 )
-                Text(
-                    "$batteryPct%",
-                    color = HudPalette.TextMuted,
-                    fontSize = if (compact) 10.sp else 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
+                Text("$batteryPct%", color = Coolwalk.TextSecondary, fontSize = 10.sp)
             }
         }
 
-        // Botones tácticos de navegación (con scroll vertical si la pantalla es muy baja)
+        // Accesos directos circulares (Maps, Spotify, Waze, Teléfono)
         Column(
             modifier = Modifier
                 .weight(1f)
                 .padding(vertical = if (compact) 4.dp else 8.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            RailButton(Icons.Default.Dashboard, "HUD", selectedTab == LauncherTab.HOME, compact) {
-                onSelectTab(LauncherTab.HOME)
-            }
-            RailButton(Icons.Default.Apps, "APPS", selectedTab == LauncherTab.APPS, compact) {
-                onSelectTab(LauncherTab.APPS)
-            }
-            RailButton(Icons.Default.Map, "MAPA", selectedTab == LauncherTab.MAP, compact) {
-                onSelectTab(LauncherTab.MAP)
-            }
-            RailButton(Icons.Default.MusicNote, "AUDIO", selectedTab == LauncherTab.MEDIA, compact) {
-                onSelectTab(LauncherTab.MEDIA)
-            }
-            RailButton(Icons.Default.Call, "COMMS", selectedTab == LauncherTab.PHONE, compact) {
+            DockAppCircle(Icons.Default.Map, "Maps", Coolwalk.MapsBlue, false, compact, onOpenMaps)
+            DockAppCircle(Icons.Default.MusicNote, "Spotify", Coolwalk.SpotifyGreen, selectedTab == LauncherTab.MEDIA, compact, onOpenSpotify)
+            DockAppCircle(Icons.Default.Navigation, "Waze", Coolwalk.WazeCyan, false, compact, onOpenWaze)
+            DockAppCircle(Icons.Default.Call, "Llamadas", Coolwalk.MapsGreen, selectedTab == LauncherTab.PHONE, compact) {
                 onSelectTab(LauncherTab.PHONE)
-            }
-            RailButton(Icons.Default.GridOn, "SYS", selectedTab == LauncherTab.DIAGNOSTIC, compact) {
-                onSelectTab(LauncherTab.DIAGNOSTIC)
             }
         }
 
-        // Botón Estratagema de Voz
-        FilledIconButton(
-            onClick = onVoiceClick,
-            shape = HudPalette.CutButton,
-            modifier = Modifier
-                .size(if (compact) 42.dp else 58.dp)
-                .border(
-                    width = 1.5.dp,
-                    color = if (listening) HudPalette.StratagemRed else HudPalette.HelldiverYellow,
-                    shape = HudPalette.CutButton,
+        // Parte inferior: Botón Dashboard/Apps + Micrófono Asistente
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
+            FilledIconButton(
+                onClick = onVoiceClick,
+                shape = CircleShape,
+                modifier = Modifier.size(if (compact) 40.dp else 48.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (listening) Coolwalk.DangerRed else Color(0xFF232B3B),
+                    contentColor = if (listening) Color.White else Coolwalk.AssistantBlue,
                 ),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = if (listening) HudPalette.StratagemRed else HudPalette.HelldiverYellow,
-                contentColor = if (listening) Color.White else HudPalette.VoidBg,
-            ),
-        ) {
-            Icon(Icons.Default.Mic, contentDescription = "Voz", modifier = Modifier.size(if (compact) 20.dp else 28.dp))
+            ) {
+                Icon(Icons.Default.Mic, contentDescription = "Voz", modifier = Modifier.size(if (compact) 20.dp else 24.dp))
+            }
+
+            val showingApps = selectedTab == LauncherTab.APPS
+            FilledIconButton(
+                onClick = { onSelectTab(if (showingApps) LauncherTab.HOME else LauncherTab.APPS) },
+                shape = CircleShape,
+                modifier = Modifier.size(if (compact) 40.dp else 48.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (showingApps) Coolwalk.MapsBlue else Color(0xFF1F2634),
+                    contentColor = Color.White,
+                ),
+            ) {
+                Icon(
+                    imageVector = if (showingApps) Icons.Default.Dashboard else Icons.Default.Apps,
+                    contentDescription = "Apps",
+                    modifier = Modifier.size(if (compact) 20.dp else 24.dp),
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun RailButton(
+private fun DockAppCircle(
     icon: ImageVector,
     label: String,
+    accent: Color,
     selected: Boolean,
     compact: Boolean,
     onClick: () -> Unit,
 ) {
+    val size = if (compact) 42.dp else 52.dp
     Box(
         modifier = Modifier
-            .size(width = if (compact) 58.dp else 64.dp, height = if (compact) 40.dp else 64.dp)
-            .clip(HudPalette.CutButton)
-            .background(if (selected) HudPalette.HelldiverYellow else Color(0xFF181C23))
+            .size(size)
+            .clip(CircleShape)
+            .background(if (selected) accent else accent.copy(alpha = 0.18f))
             .border(
                 width = if (selected) 2.dp else 1.dp,
-                color = if (selected) HudPalette.HelldiverYellow else HudPalette.PanelBorder,
-                shape = HudPalette.CutButton,
+                color = if (selected) Color.White else accent.copy(alpha = 0.65f),
+                shape = CircleShape,
             )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (selected) HudPalette.VoidBg else HudPalette.TextPrimary,
-                modifier = Modifier.size(if (compact) 17.dp else 24.dp),
-            )
-            Text(
-                text = label,
-                color = if (selected) HudPalette.VoidBg else HudPalette.TextMuted,
-                fontSize = if (compact) 9.sp else 10.sp,
-                fontWeight = FontWeight.ExtraBold,
-                fontFamily = FontFamily.Monospace,
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (selected) Color.White else accent,
+            modifier = Modifier.size(if (compact) 20.dp else 26.dp),
+        )
     }
 }
 
 @Composable
-private fun SplitHomeView(
+private fun CoolwalkDashboard(
     state: LauncherUiState,
+    speedKmh: Int,
     compact: Boolean,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onVoiceClick: () -> Unit,
-    onSpeakDemo: () -> Unit,
     onOpenApps: () -> Unit,
+    onOpenPhone: () -> Unit,
+    onOpenMedia: () -> Unit,
 ) {
     val context = LocalContext.current
     Row(
         modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 16.dp),
     ) {
-        // 60% / 65% Mapa Táctico Orbital
-        MapPanel(
+        // Tarjeta Principal Izquierda (58%): Navegación Google Maps / Waze (SIN reemplazo OSM)
+        CoolwalkNavigationCard(
             activeDestination = state.activeDestination,
-            modifier = Modifier
-                .weight(if (compact) 0.56f else 0.65f)
-                .fillMaxHeight()
-                .clip(HudPalette.CutPanel)
-                .border(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.75f), HudPalette.CutPanel),
+            speedKmh = speedKmh,
+            compact = compact,
+            onOpenMaps = { openGoogleMaps(context, state.activeDestination) },
+            onOpenWaze = { launchCarApp(context, "Waze", "com.waze") },
+            onNavigateQuery = { query -> openGoogleMapsNavigation(context, query) },
+            modifier = Modifier.weight(0.58f).fillMaxHeight(),
         )
 
-        // 44% / 35% Paneles tácticos de Estratagema (Audio + Accesos rápidos)
+        // Columna Derecha (42%): Spotify + Asistente / Accesos
         Column(
-            modifier = Modifier
-                .weight(if (compact) 0.44f else 0.35f)
-                .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
+            modifier = Modifier.weight(0.42f).fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
         ) {
-            MediaCard(
+            CoolwalkSpotifyCard(
                 nowPlaying = state.nowPlaying,
+                compact = compact,
                 onPlayPause = onPlayPause,
                 onNext = onNext,
                 onPrevious = onPrevious,
-                modifier = Modifier.weight(0.56f).fillMaxWidth(),
+                onOpenSpotify = { launchCarApp(context, "Spotify", "com.spotify.music") },
+                onCardClick = onOpenMedia,
+                modifier = Modifier.weight(0.60f).fillMaxWidth(),
             )
 
-            Surface(
-                color = HudPalette.PanelBg,
-                shape = HudPalette.CutPanel,
-                border = BorderStroke(1.5.dp, HudPalette.PanelBorder),
-                modifier = Modifier.weight(0.44f).fillMaxWidth(),
-            ) {
-                Column(Modifier.fillMaxSize()) {
-                    HazardStripeBar()
-                    Column(
-                        modifier = Modifier.fillMaxSize().padding(if (compact) 10.dp else 16.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "ACCESOS // COMMS",
-                                    color = HudPalette.HelldiverYellow,
-                                    fontSize = if (compact) 10.sp else 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                                Text(
-                                    state.thermalLabel.uppercase(Locale.ROOT),
-                                    color = HudPalette.OrbitalBlue,
-                                    fontSize = if (compact) 10.sp else 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                            }
-                            Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
-                            Text(
-                                text = state.voice.statusText,
-                                color = HudPalette.TextPrimary,
-                                fontSize = if (compact) 12.sp else 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(
-                                onClick = { launchCarApp(context, "Google Maps", "com.google.android.apps.maps", Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q="))) },
-                                shape = HudPalette.CutButton,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = HudPalette.HelldiverYellow,
-                                    contentColor = HudPalette.VoidBg,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("MAPS", fontSize = if (compact) 10.sp else 12.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, maxLines = 1)
-                            }
-                            Button(
-                                onClick = { launchCarApp(context, "Spotify", "com.spotify.music") },
-                                shape = HudPalette.CutButton,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF1DB954),
-                                    contentColor = Color.Black,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("SPOTIFY", fontSize = if (compact) 10.sp else 12.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = onOpenApps,
-                                shape = HudPalette.CutButton,
-                                border = BorderStroke(1.dp, HudPalette.HelldiverYellow.copy(alpha = 0.7f)),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = HudPalette.HelldiverYellow),
-                                modifier = Modifier.weight(0.85f),
-                            ) {
-                                Text("APPS", fontSize = if (compact) 10.sp else 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            }
+            CoolwalkQuickAssistantCard(
+                voice = state.voice,
+                compact = compact,
+                onVoiceClick = onVoiceClick,
+                onOpenWhatsapp = { launchCarApp(context, "WhatsApp", "com.whatsapp") },
+                onOpenPhone = onOpenPhone,
+                onOpenApps = onOpenApps,
+                modifier = Modifier.weight(0.40f).fillMaxWidth(),
+            )
         }
     }
 }
 
 @Composable
-private fun MediaCard(
-    nowPlaying: NowPlayingState,
-    onPlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
+private fun CoolwalkNavigationCard(
+    activeDestination: String?,
+    speedKmh: Int,
+    compact: Boolean,
+    onOpenMaps: () -> Unit,
+    onOpenWaze: () -> Unit,
+    onNavigateQuery: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        color = HudPalette.PanelBg,
-        shape = HudPalette.CutPanel,
-        border = BorderStroke(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.75f)),
+        color = Coolwalk.CardBg,
+        shape = Coolwalk.CardShape,
+        border = BorderStroke(1.dp, Coolwalk.CardBorder),
         modifier = modifier,
     ) {
-        Column(Modifier.fillMaxSize()) {
-            // Cabecera estilo estratagema
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(HudPalette.HelldiverYellow)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (nowPlaying.isPlaying) "ESTRATAGEMA // AUDIO ACTIVO" else "ESTRATAGEMA // EN PAUSA",
-                    color = HudPalette.VoidBg,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFamily = FontFamily.Monospace,
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Fondo estético nocturno de autopista/navegación (no es un mapa sustituto)
+            Canvas(Modifier.fillMaxSize()) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        listOf(Color(0xFF141D2E), Color(0xFF101622), Color(0xFF0E131D))
+                    )
                 )
-                Text(
-                    text = "↑ ↓ → ←",
-                    color = HudPalette.VoidBg,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFamily = FontFamily.Monospace,
-                )
+                val w = size.width
+                val h = size.height
+                drawLine(Color(0xFF1F2B42), Offset(0f, h * 0.62f), Offset(w, h * 0.42f), strokeWidth = 10f)
+                drawLine(Color(0xFF1F2B42), Offset(w * 0.25f, h), Offset(w * 0.72f, 0f), strokeWidth = 12f)
+                val route = Path().apply {
+                    moveTo(w * 0.28f, h * 0.92f)
+                    lineTo(w * 0.56f, h * 0.48f)
+                    lineTo(w * 0.78f, h * 0.16f)
+                }
+                drawPath(route, Coolwalk.MapsBlue.copy(alpha = 0.28f), style = Stroke(width = 22f, cap = StrokeCap.Round))
+                drawPath(route, Coolwalk.MapsBlue, style = Stroke(width = 7f, cap = StrokeCap.Round))
             }
 
             Column(
-                modifier = Modifier.fillMaxSize().padding(18.dp),
+                modifier = Modifier.fillMaxSize().padding(if (compact) 12.dp else 20.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(76.dp)
-                            .clip(HudPalette.CutButton)
-                            .background(Color(0xFF1F242D))
-                            .border(1.5.dp, HudPalette.HelldiverYellow, HudPalette.CutButton),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val bmp = nowPlaying.albumArt
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "Carátula",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Icon(
-                                Icons.Default.MusicNote,
-                                contentDescription = null,
-                                tint = HudPalette.HelldiverYellow,
-                                modifier = Modifier.size(36.dp),
-                            )
+                // Cabecera estilo Google Maps + Velocímetro GPS
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Surface(
+                            color = Coolwalk.MapsBlue.copy(alpha = 0.20f),
+                            shape = Coolwalk.PillShape,
+                            border = BorderStroke(1.dp, Coolwalk.MapsBlue.copy(alpha = 0.6f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Default.Navigation, contentDescription = null, tint = Coolwalk.MapsBlue, modifier = Modifier.size(14.dp))
+                                Text("Google Maps", color = Coolwalk.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
+                        Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
+                        Text(
+                            text = activeDestination ?: "Navegación en vivo",
+                            color = Coolwalk.TextPrimary,
+                            fontSize = if (compact) 17.sp else 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Abre Google Maps o Waze con un toque",
+                            color = Coolwalk.TextSecondary,
+                            fontSize = if (compact) 11.sp else 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = nowPlaying.title.uppercase(Locale.ROOT),
-                            color = HudPalette.TextPrimary,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = if (nowPlaying.permissionGranted) nowPlaying.artist else "Activa acceso a notificaciones",
-                            color = HudPalette.TextMuted,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+
+                    // Velocímetro GPS real (km/h)
+                    Surface(
+                        color = Color(0xCC0D121C),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, Coolwalk.CardBorder),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 6.dp else 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "$speedKmh",
+                                color = Coolwalk.TextPrimary,
+                                fontSize = if (compact) 22.sp else 30.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                            Text("km/h", color = Coolwalk.TextSecondary, fontSize = 10.sp)
+                        }
                     }
                 }
 
+                // Destinos rápidos en Google Maps real
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NavQuickChip(Icons.Default.Search, "Buscar", compact) { onOpenMaps() }
+                    NavQuickChip(Icons.Default.LocalGasStation, "Gasolinera", compact) { onNavigateQuery("gasolinera") }
+                    NavQuickChip(Icons.Default.LocalParking, "Estacionamiento", compact) { onNavigateQuery("estacionamiento") }
+                }
+
+                // Botones principales: Google Maps real + Waze real
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    FilledIconButton(
-                        onClick = onPrevious,
-                        shape = HudPalette.CutButton,
-                        modifier = Modifier
-                            .size(54.dp)
-                            .border(1.dp, HudPalette.PanelBorder, HudPalette.CutButton),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = Color(0xFF1D222B),
-                            contentColor = HudPalette.TextPrimary,
-                        ),
-                    ) { Icon(Icons.Default.SkipPrevious, contentDescription = "Anterior", modifier = Modifier.size(28.dp)) }
-
-                    FilledIconButton(
-                        onClick = onPlayPause,
-                        shape = HudPalette.CutButton,
-                        modifier = Modifier.size(66.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = HudPalette.HelldiverYellow,
-                            contentColor = HudPalette.VoidBg,
-                        ),
+                    Button(
+                        onClick = onOpenMaps,
+                        shape = Coolwalk.PillShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = Coolwalk.MapsBlue, contentColor = Color.White),
+                        modifier = Modifier.weight(1.3f).height(if (compact) 40.dp else 48.dp),
                     ) {
-                        Icon(
-                            if (nowPlaying.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Reproducir / Pausar",
-                            modifier = Modifier.size(34.dp),
-                        )
+                        Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Abrir Maps", fontWeight = FontWeight.Bold, fontSize = if (compact) 12.sp else 14.sp, maxLines = 1)
                     }
-
-                    FilledIconButton(
-                        onClick = onNext,
-                        shape = HudPalette.CutButton,
-                        modifier = Modifier
-                            .size(54.dp)
-                            .border(1.dp, HudPalette.PanelBorder, HudPalette.CutButton),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = Color(0xFF1D222B),
-                            contentColor = HudPalette.TextPrimary,
-                        ),
-                    ) { Icon(Icons.Default.SkipNext, contentDescription = "Siguiente", modifier = Modifier.size(28.dp)) }
+                    OutlinedButton(
+                        onClick = onOpenWaze,
+                        shape = Coolwalk.PillShape,
+                        border = BorderStroke(1.5.dp, Coolwalk.WazeCyan.copy(alpha = 0.8f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Coolwalk.WazeCyan),
+                        modifier = Modifier.weight(0.9f).height(if (compact) 40.dp else 48.dp),
+                    ) {
+                        Icon(Icons.Default.Navigation, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Waze", fontWeight = FontWeight.Bold, fontSize = if (compact) 12.sp else 14.sp, maxLines = 1)
+                    }
                 }
             }
         }
@@ -667,95 +594,215 @@ private fun MediaCard(
 }
 
 @Composable
-private fun MediaFullView(
-    nowPlaying: NowPlayingState,
-    onPlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
-) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        MediaCard(
-            nowPlaying = nowPlaying,
-            onPlayPause = onPlayPause,
-            onNext = onNext,
-            onPrevious = onPrevious,
-            modifier = Modifier.fillMaxWidth(0.65f).height(340.dp),
-        )
+private fun NavQuickChip(icon: ImageVector, label: String, compact: Boolean, onClick: () -> Unit) {
+    Surface(
+        color = Color(0xCC1E2636),
+        shape = Coolwalk.PillShape,
+        border = BorderStroke(1.dp, Coolwalk.CardBorder),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 6.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = Coolwalk.AssistantBlue, modifier = Modifier.size(14.dp))
+            Text(label, color = Coolwalk.TextPrimary, fontSize = if (compact) 11.sp else 12.sp, fontWeight = FontWeight.Medium)
+        }
     }
 }
 
 @Composable
-private fun PhoneQuickDialView(
-    bluetooth: BluetoothAudioStatus,
-    onDial: (String) -> Unit,
+private fun CoolwalkSpotifyCard(
+    nowPlaying: NowPlayingState,
+    compact: Boolean,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onOpenSpotify: () -> Unit,
+    onCardClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    var digits by remember { mutableStateOf("") }
     Surface(
-        color = HudPalette.PanelBg,
-        shape = HudPalette.CutPanel,
-        border = BorderStroke(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.7f)),
-        modifier = Modifier.fillMaxSize(),
+        color = Color(0xFF14201B),
+        shape = Coolwalk.CardShape,
+        border = BorderStroke(1.dp, Coolwalk.SpotifyGreen.copy(alpha = 0.45f)),
+        modifier = modifier.clickable(onClick = onCardClick),
     ) {
-        Column(Modifier.fillMaxSize()) {
-            HazardStripeBar()
+        Column(
+            modifier = Modifier.fillMaxSize().padding(if (compact) 11.dp else 16.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // Cabecera Spotify + botón abrir Spotify
             Row(
-                modifier = Modifier.fillMaxSize().padding(24.dp),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.MusicNote, contentDescription = null, tint = Coolwalk.SpotifyGreen, modifier = Modifier.size(15.dp))
                     Text(
-                        "SUPER TIERRA // COMMS HFP",
-                        color = HudPalette.HelldiverYellow,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace,
+                        text = if (nowPlaying.isPlaying) "Reproduciendo" else "Spotify / Audio",
+                        color = Coolwalk.SpotifyGreen,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
                     )
-                    Text(bluetooth.summary(), color = HudPalette.OrbitalBlue, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
-                    Spacer(Modifier.height(12.dp))
+                }
+                Surface(
+                    color = Coolwalk.SpotifyGreen.copy(alpha = 0.22f),
+                    shape = Coolwalk.PillShape,
+                    modifier = Modifier.clickable(onClick = onOpenSpotify),
+                ) {
                     Text(
-                        text = digits.ifEmpty { "MARCA UN NÚMERO" },
-                        color = HudPalette.TextPrimary,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace,
+                        "Abrir Spotify",
+                        color = Coolwalk.SpotifyGreen,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(
-                            onClick = { if (digits.isNotEmpty()) onDial(digits) },
-                            shape = HudPalette.CutButton,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = HudPalette.HelldiverYellow,
-                                contentColor = HudPalette.VoidBg,
-                            ),
-                        ) { Text("TRANSMITIR", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace) }
-                        OutlinedButton(
-                            onClick = { if (digits.isNotEmpty()) digits = digits.dropLast(1) },
-                            shape = HudPalette.CutButton,
-                            border = BorderStroke(1.dp, HudPalette.StratagemRed),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = HudPalette.StratagemRed),
-                        ) { Text("BORRAR", fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace) }
+                }
+            }
+
+            // Carátula + Título y Artista
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (compact) 46.dp else 64.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1F2D27)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bmp = nowPlaying.albumArt
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Carátula",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = Coolwalk.SpotifyGreen, modifier = Modifier.size(26.dp))
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("*", "0", "#")).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            row.forEach { d ->
-                                Button(
-                                    onClick = { if (digits.length < 16) digits += d },
-                                    shape = HudPalette.CutButton,
-                                    border = BorderStroke(1.dp, HudPalette.PanelBorder),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF1D222B),
-                                        contentColor = HudPalette.HelldiverYellow,
-                                    ),
-                                    modifier = Modifier.size(width = 88.dp, height = 64.dp),
-                                ) {
-                                    Text(d, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
-                                }
-                            }
-                        }
-                    }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = nowPlaying.title,
+                        color = Coolwalk.TextPrimary,
+                        fontSize = if (compact) 14.sp else 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = nowPlaying.artist,
+                        color = Coolwalk.TextSecondary,
+                        fontSize = if (compact) 11.sp else 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // Controles grandes tipo Coolwalk
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledIconButton(
+                    onClick = onPrevious,
+                    shape = CircleShape,
+                    modifier = Modifier.size(if (compact) 38.dp else 48.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFF22322B), contentColor = Color.White),
+                ) {
+                    Icon(Icons.Default.SkipPrevious, contentDescription = "Anterior", modifier = Modifier.size(if (compact) 20.dp else 26.dp))
+                }
+                FilledIconButton(
+                    onClick = onPlayPause,
+                    shape = CircleShape,
+                    modifier = Modifier.size(if (compact) 46.dp else 56.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Coolwalk.SpotifyGreen, contentColor = Color.Black),
+                ) {
+                    Icon(
+                        imageVector = if (nowPlaying.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Play/Pausa",
+                        modifier = Modifier.size(if (compact) 24.dp else 30.dp),
+                    )
+                }
+                FilledIconButton(
+                    onClick = onNext,
+                    shape = CircleShape,
+                    modifier = Modifier.size(if (compact) 38.dp else 48.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFF22322B), contentColor = Color.White),
+                ) {
+                    Icon(Icons.Default.SkipNext, contentDescription = "Siguiente", modifier = Modifier.size(if (compact) 20.dp else 26.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoolwalkQuickAssistantCard(
+    voice: VoiceState,
+    compact: Boolean,
+    onVoiceClick: () -> Unit,
+    onOpenWhatsapp: () -> Unit,
+    onOpenPhone: () -> Unit,
+    onOpenApps: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = Coolwalk.CardBg,
+        shape = Coolwalk.CardShape,
+        border = BorderStroke(1.dp, Coolwalk.CardBorder),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(if (compact) 10.dp else 14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Mic, contentDescription = null, tint = Coolwalk.AssistantBlue, modifier = Modifier.size(16.dp))
+                Text(
+                    text = voice.statusText,
+                    color = Coolwalk.TextPrimary,
+                    fontSize = if (compact) 11.sp else 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Button(
+                    onClick = onVoiceClick,
+                    shape = Coolwalk.PillShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF23304A), contentColor = Coolwalk.AssistantBlue),
+                    modifier = Modifier.weight(1f).height(if (compact) 34.dp else 40.dp),
+                ) {
+                    Text("Voz", fontSize = if (compact) 11.sp else 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+                Button(
+                    onClick = onOpenWhatsapp,
+                    shape = Coolwalk.PillShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF163024), contentColor = Color(0xFF4ADE80)),
+                    modifier = Modifier.weight(1.1f).height(if (compact) 34.dp else 40.dp),
+                ) {
+                    Text("WhatsApp", fontSize = if (compact) 10.sp else 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+                Button(
+                    onClick = onOpenApps,
+                    shape = Coolwalk.PillShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF242B3A), contentColor = Coolwalk.TextPrimary),
+                    modifier = Modifier.weight(0.9f).height(if (compact) 34.dp else 40.dp),
+                ) {
+                    Text("Apps", fontSize = if (compact) 11.sp else 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
@@ -769,143 +816,340 @@ private data class CarAppShortcut(
     val accent: Color,
     val packageName: String? = null,
     val fallbackIntent: Intent? = null,
+    val internalTab: LauncherTab? = null,
 )
 
 @Composable
-private fun CarAppsGridView(context: Context, compact: Boolean) {
+private fun CoolwalkAppsGrid(context: Context, compact: Boolean, onSelectTab: (LauncherTab) -> Unit) {
     val shortcuts = remember {
         listOf(
             CarAppShortcut(
-                name = "GOOGLE MAPS",
-                subtitle = "Navegación GPS",
+                name = "Google Maps",
+                subtitle = "Navegación",
                 icon = Icons.Default.Map,
-                accent = Color(0xFF4285F4),
+                accent = Coolwalk.MapsBlue,
                 packageName = "com.google.android.apps.maps",
                 fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=")),
             ),
             CarAppShortcut(
-                name = "WAZE",
-                subtitle = "Tráfico y rutas",
+                name = "Waze",
+                subtitle = "Tráfico",
                 icon = Icons.Default.Navigation,
-                accent = Color(0xFF33CCFF),
+                accent = Coolwalk.WazeCyan,
                 packageName = "com.waze",
             ),
             CarAppShortcut(
-                name = "SPOTIFY",
-                subtitle = "Música y podcasts",
+                name = "Spotify",
+                subtitle = "Música",
                 icon = Icons.Default.MusicNote,
-                accent = Color(0xFF1DB954),
+                accent = Coolwalk.SpotifyGreen,
                 packageName = "com.spotify.music",
             ),
             CarAppShortcut(
-                name = "YT MUSIC",
-                subtitle = "YouTube Music",
+                name = "YT Music",
+                subtitle = "Música",
                 icon = Icons.Default.PlayCircle,
                 accent = Color(0xFFFF0033),
                 packageName = "com.google.android.apps.youtube.music",
             ),
             CarAppShortcut(
-                name = "YOUTUBE",
-                subtitle = "Videos",
-                icon = Icons.Default.PlayArrow,
-                accent = Color(0xFFEF4444),
-                packageName = "com.google.android.youtube",
+                name = "Teléfono",
+                subtitle = "Llamadas",
+                icon = Icons.Default.Call,
+                accent = Coolwalk.MapsGreen,
+                internalTab = LauncherTab.PHONE,
             ),
             CarAppShortcut(
-                name = "WHATSAPP",
+                name = "WhatsApp",
                 subtitle = "Mensajes",
                 icon = Icons.Default.Sms,
                 accent = Color(0xFF25D366),
                 packageName = "com.whatsapp",
             ),
             CarAppShortcut(
-                name = "TELÉFONO",
-                subtitle = "Llamadas",
-                icon = Icons.Default.Call,
-                accent = HudPalette.HelldiverYellow,
-                fallbackIntent = Intent(Intent.ACTION_DIAL),
+                name = "YouTube",
+                subtitle = "Videos",
+                icon = Icons.Default.PlayArrow,
+                accent = Color(0xFFEF4444),
+                packageName = "com.google.android.youtube",
             ),
             CarAppShortcut(
-                name = "BLUETOOTH",
-                subtitle = "Audio del carro",
+                name = "Bluetooth",
+                subtitle = "Audio carro",
                 icon = Icons.Default.Bluetooth,
-                accent = HudPalette.OrbitalBlue,
+                accent = Coolwalk.AssistantBlue,
                 fallbackIntent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
             ),
         )
     }
 
     Surface(
-        color = HudPalette.PanelBg,
-        shape = HudPalette.CutPanel,
-        border = BorderStroke(1.5.dp, HudPalette.HelldiverYellow.copy(alpha = 0.75f)),
+        color = Coolwalk.CardBg,
+        shape = Coolwalk.CardShape,
+        border = BorderStroke(1.dp, Coolwalk.CardBorder),
         modifier = Modifier.fillMaxSize(),
     ) {
-        Column(Modifier.fillMaxSize()) {
-            HazardStripeBar()
-            Column(
-                modifier = Modifier.fillMaxSize().padding(if (compact) 10.dp else 18.dp),
-                verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
-            ) {
-                Text(
-                    "ACCESOS RÁPIDOS // APPS DEL CARRO",
-                    color = HudPalette.HelldiverYellow,
-                    fontSize = if (compact) 11.sp else 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFamily = FontFamily.Monospace,
-                )
-                shortcuts.chunked(4).forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
-                    ) {
-                        rowItems.forEach { app ->
-                            Surface(
-                                color = Color(0xFF1A1F29),
-                                shape = HudPalette.CutButton,
-                                border = BorderStroke(1.5.dp, app.accent.copy(alpha = 0.7f)),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .clickable { launchCarApp(context, app.name, app.packageName, app.fallbackIntent) },
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize().padding(if (compact) 6.dp else 12.dp),
-                                    verticalArrangement = Arrangement.Center,
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Icon(
-                                        imageVector = app.icon,
-                                        contentDescription = app.name,
-                                        tint = app.accent,
-                                        modifier = Modifier.size(if (compact) 26.dp else 38.dp),
-                                    )
-                                    Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
-                                    Text(
-                                        text = app.name,
-                                        color = HudPalette.TextPrimary,
-                                        fontSize = if (compact) 11.sp else 13.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontFamily = FontFamily.Monospace,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (!compact) {
-                                        Text(
-                                            text = app.subtitle,
-                                            color = HudPalette.TextMuted,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+        Column(
+            modifier = Modifier.fillMaxSize().padding(if (compact) 12.dp else 22.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 16.dp),
+        ) {
+            Text(
+                "Aplicaciones",
+                color = Coolwalk.TextPrimary,
+                fontSize = if (compact) 15.sp else 20.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            shortcuts.chunked(4).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 16.dp),
+                ) {
+                    rowItems.forEach { app ->
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF1F2736))
+                                .clickable {
+                                    if (app.internalTab != null) {
+                                        onSelectTab(app.internalTab)
+                                    } else {
+                                        launchCarApp(context, app.name, app.packageName, app.fallbackIntent)
                                     }
                                 }
+                                .padding(if (compact) 6.dp else 12.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (compact) 44.dp else 60.dp)
+                                    .clip(CircleShape)
+                                    .background(app.accent.copy(alpha = 0.22f))
+                                    .border(1.5.dp, app.accent.copy(alpha = 0.75f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = app.icon,
+                                    contentDescription = app.name,
+                                    tint = app.accent,
+                                    modifier = Modifier.size(if (compact) 24.dp else 32.dp),
+                                )
                             }
+                            Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+                            Text(
+                                text = app.name,
+                                color = Coolwalk.TextPrimary,
+                                fontSize = if (compact) 11.sp else 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CoolwalkMediaFullView(
+    nowPlaying: NowPlayingState,
+    compact: Boolean,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onOpenSpotify: () -> Unit,
+    onOpenYtMusic: () -> Unit,
+) {
+    Surface(
+        color = Color(0xFF14201B),
+        shape = Coolwalk.CardShape,
+        border = BorderStroke(1.dp, Coolwalk.SpotifyGreen.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(if (compact) 14.dp else 28.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onOpenSpotify,
+                    shape = Coolwalk.PillShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = Coolwalk.SpotifyGreen, contentColor = Color.Black),
+                ) { Text("Abrir Spotify", fontWeight = FontWeight.Bold) }
+                OutlinedButton(
+                    onClick = onOpenYtMusic,
+                    shape = Coolwalk.PillShape,
+                    border = BorderStroke(1.dp, Color(0xFFFF4D6D)),
+                ) { Text("YouTube Music", color = Color(0xFFFF8FA3)) }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(if (compact) 84.dp else 130.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFF1F2D27)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bmp = nowPlaying.albumArt
+                    if (bmp != null) {
+                        Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = Coolwalk.SpotifyGreen, modifier = Modifier.size(48.dp))
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(nowPlaying.title, color = Coolwalk.TextPrimary, fontSize = if (compact) 20.sp else 28.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(4.dp))
+                    Text(nowPlaying.artist, color = Coolwalk.TextSecondary, fontSize = if (compact) 14.sp else 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledIconButton(
+                    onClick = onPrevious,
+                    shape = CircleShape,
+                    modifier = Modifier.size(if (compact) 52.dp else 64.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFF22322B), contentColor = Color.White),
+                ) { Icon(Icons.Default.SkipPrevious, contentDescription = "Anterior", modifier = Modifier.size(32.dp)) }
+                Spacer(Modifier.width(24.dp))
+                FilledIconButton(
+                    onClick = onPlayPause,
+                    shape = CircleShape,
+                    modifier = Modifier.size(if (compact) 64.dp else 80.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Coolwalk.SpotifyGreen, contentColor = Color.Black),
+                ) {
+                    Icon(
+                        if (nowPlaying.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Play/Pausa",
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
+                Spacer(Modifier.width(24.dp))
+                FilledIconButton(
+                    onClick = onNext,
+                    shape = CircleShape,
+                    modifier = Modifier.size(if (compact) 52.dp else 64.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFF22322B), contentColor = Color.White),
+                ) { Icon(Icons.Default.SkipNext, contentDescription = "Siguiente", modifier = Modifier.size(32.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoolwalkPhoneView(
+    bluetooth: BluetoothAudioStatus,
+    compact: Boolean,
+    onDial: (String) -> Unit,
+) {
+    var digits by remember { mutableStateOf("") }
+    Surface(
+        color = Coolwalk.CardBg,
+        shape = Coolwalk.CardShape,
+        border = BorderStroke(1.dp, Coolwalk.CardBorder),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(if (compact) 14.dp else 24.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 16.dp),
+            ) {
+                Text("Teléfono · Bluetooth", color = Coolwalk.AssistantBlue, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(bluetooth.summary(), color = Coolwalk.TextSecondary, fontSize = 12.sp)
+                Text(
+                    text = digits.ifEmpty { "Marca un número" },
+                    color = Coolwalk.TextPrimary,
+                    fontSize = if (compact) 24.sp else 34.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { if (digits.isNotEmpty()) onDial(digits) },
+                        shape = Coolwalk.PillShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = Coolwalk.MapsGreen, contentColor = Color.White),
+                    ) { Text("Llamar", fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = { if (digits.isNotEmpty()) digits = digits.dropLast(1) },
+                        shape = Coolwalk.PillShape,
+                        border = BorderStroke(1.dp, Coolwalk.DangerRed),
+                    ) { Text("Borrar", color = Color(0xFFFCA5A5)) }
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
+                val btnW = if (compact) 64.dp else 86.dp
+                val btnH = if (compact) 46.dp else 62.dp
+                listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("*", "0", "#")).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
+                        row.forEach { d ->
+                            Button(
+                                onClick = { if (digits.length < 16) digits += d },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF232B3A), contentColor = Coolwalk.TextPrimary),
+                                modifier = Modifier.size(width = btnW, height = btnH),
+                            ) { Text(d, fontSize = if (compact) 18.sp else 24.sp, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("MissingPermission")
+@Composable
+private fun rememberGpsSpeedKmh(context: Context): Int {
+    val inPreview = LocalInspectionMode.current
+    var speedKmh by remember { mutableIntStateOf(if (inPreview) 52 else 0) }
+    if (!inPreview) {
+        DisposableEffect(context) {
+            val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val lm = context.getSystemService(LocationManager::class.java)
+            val listener = LocationListener { loc: Location ->
+                speedKmh = (loc.speed * 3.6f).toInt().coerceAtLeast(0)
+            }
+            if (lm != null && (hasFine || hasCoarse)) {
+                runCatching { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2_000L, 5f, listener) }
+            }
+            onDispose { runCatching { lm?.removeUpdates(listener) } }
+        }
+    }
+    return speedKmh
+}
+
+private fun openGoogleMaps(context: Context, destination: String?) {
+    if (!destination.isNullOrBlank()) {
+        openGoogleMapsNavigation(context, destination)
+    } else {
+        launchCarApp(context, "Google Maps", "com.google.android.apps.maps", Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=")))
+    }
+}
+
+private fun openGoogleMapsNavigation(context: Context, query: String) {
+    val nav = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=${Uri.encode(query)}")).apply {
+        setPackage("com.google.android.apps.maps")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(nav) }.onFailure {
+        launchCarApp(context, "Google Maps", "com.google.android.apps.maps", Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(query)}")))
     }
 }
 
@@ -923,7 +1167,7 @@ private fun launchCarApp(context: Context, label: String, packageName: String?, 
 
 private fun formatTime(): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
 
-private fun readBatteryPct(context: android.content.Context): Int {
+private fun readBatteryPct(context: Context): Int {
     val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return 0
     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
     val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)

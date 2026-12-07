@@ -1,6 +1,7 @@
 package com.carro.qdlink
 
 import android.Manifest
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -12,6 +13,7 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -100,15 +102,38 @@ private data class PermissionStatus(
 class MainActivity : ComponentActivity() {
 
     private val usbManager by lazy { getSystemService(UsbManager::class.java) }
+    private val mediaProjectionManager by lazy { getSystemService(MediaProjectionManager::class.java) }
     private var forcedVariant by mutableStateOf<DialectDetector.Variant?>(null)
     private var mode by mutableStateOf(ProjectionMode.LAUNCHER)
     private var powerProfile by mutableStateOf(PowerProfile.BALANCED)
     private var snifferEnabled by mutableStateOf(false)
     private var localPreview by mutableStateOf(false)
     private var permStatus by mutableStateOf(PermissionStatus())
+    private var pendingMirrorAccessory: UsbAccessory? = null
 
     private var previewMedia: ActiveMediaController? = null
     private var previewVoice: VoiceCommandController? = null
+
+    private val screenCaptureLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            val acc = pendingMirrorAccessory
+            pendingMirrorAccessory = null
+            if (res.resultCode == Activity.RESULT_OK && res.data != null && acc != null) {
+                SessionRepository.log("✔ permiso de espejo de pantalla concedido", level = LogLevel.SUCCESS)
+                ProjectionForegroundService.startUsb(
+                    ctx = this,
+                    acc = acc,
+                    forced = forcedVariant,
+                    mode = ProjectionMode.SCREEN_MIRROR,
+                    profile = powerProfile,
+                    snifferEnabled = snifferEnabled,
+                    mpResultCode = res.resultCode,
+                    mpData = res.data,
+                )
+            } else {
+                SessionRepository.log("⚠ captura de pantalla cancelada", level = LogLevel.WARN)
+            }
+        }
 
     private val runtimePermissions =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -128,7 +153,7 @@ class MainActivity : ComponentActivity() {
                 level = if (granted) LogLevel.SUCCESS else LogLevel.ERROR,
             )
             if (granted && acc != null) {
-                ProjectionForegroundService.startUsb(context, acc, forcedVariant, mode, powerProfile, snifferEnabled)
+                launchUsbWithMode(acc, mode)
             } else if (!granted) {
                 SessionRepository.setConnectionHint("Permiso USB denegado. Toca 'Conectar al carro' y acepta el permiso.")
             }
@@ -160,7 +185,8 @@ class MainActivity : ComponentActivity() {
                             onModeChange = { mode = it },
                             onPowerProfileChange = { powerProfile = it },
                             onSnifferToggle = { snifferEnabled = !snifferEnabled },
-                            onScanUsb = ::scanUsb,
+                            onScanUsb = { scanUsb(ProjectionMode.LAUNCHER) },
+                            onScanUsbMirror = { scanUsb(ProjectionMode.SCREEN_MIRROR) },
                             onSendProbe = { ProjectionForegroundService.sendProbe(this, forcedVariant) },
                             onStartTcp = { h, p ->
                                 ProjectionForegroundService.startTcp(this, h, p, forcedVariant, mode, powerProfile, snifferEnabled)
@@ -287,13 +313,14 @@ class MainActivity : ComponentActivity() {
         if (acc == null) return
         SessionRepository.setAccessory(AccessoryInfo.from(acc))
         if (usbManager.hasPermission(acc)) {
-            ProjectionForegroundService.startUsb(this, acc, forcedVariant, mode, powerProfile, snifferEnabled)
+            launchUsbWithMode(acc, mode)
         } else {
             requestUsbPermission(acc)
         }
     }
 
-    private fun scanUsb() {
+    private fun scanUsb(requestedMode: ProjectionMode = mode) {
+        mode = requestedMode
         val list = usbManager.accessoryList
         if (list.isNullOrEmpty()) {
             val hostDevices = usbManager.deviceList
@@ -318,9 +345,24 @@ class MainActivity : ComponentActivity() {
         val acc = list.first()
         SessionRepository.setAccessory(AccessoryInfo.from(acc))
         if (usbManager.hasPermission(acc)) {
-            ProjectionForegroundService.startUsb(this, acc, forcedVariant, mode, powerProfile, snifferEnabled)
+            launchUsbWithMode(acc, requestedMode)
         } else {
             requestUsbPermission(acc)
+        }
+    }
+
+    private fun launchUsbWithMode(acc: UsbAccessory, targetMode: ProjectionMode) {
+        if (targetMode == ProjectionMode.SCREEN_MIRROR) {
+            val mpm = mediaProjectionManager
+            if (mpm == null) {
+                SessionRepository.log("✖ MediaProjection no soportado en este dispositivo", level = LogLevel.ERROR)
+                return
+            }
+            pendingMirrorAccessory = acc
+            SessionRepository.log("solicitando permiso de captura de pantalla para Espejo real…")
+            screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+        } else {
+            ProjectionForegroundService.startUsb(this, acc, forcedVariant, targetMode, powerProfile, snifferEnabled)
         }
     }
 
@@ -359,6 +401,7 @@ private fun ControlPanelScreen(
     onPowerProfileChange: (PowerProfile) -> Unit,
     onSnifferToggle: () -> Unit,
     onScanUsb: () -> Unit,
+    onScanUsbMirror: () -> Unit,
     onSendProbe: () -> Unit,
     onStartTcp: (String, Int) -> Unit,
     onStop: () -> Unit,
@@ -414,24 +457,34 @@ private fun ControlPanelScreen(
             snifferPath = sniffer,
         )
 
-        // 2. Acciones principales: usar directo sin radio O conectar por USB
+        // 2. Acciones principales: Modo Android Auto directo sin radio O proyectar por USB
         Button(
             onClick = onPreviewLocal,
             modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEAB308), contentColor = Color(0xFF0A0B0D)),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4285F4), contentColor = Color.White),
         ) {
-            Text("Abrir Modo Carro (sin radio · Maps / Spotify)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text("Abrir Modo Android Auto (Maps · Spotify)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }
 
         if (!isRunning) {
-            OutlinedButton(
-                onClick = onScanUsb,
-                modifier = Modifier.fillMaxWidth().height(42.dp),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, Color(0xFF3B82F6)),
-            ) {
-                Text("Conectar a la radio por USB (opcional)", color = Color(0xFF93C5FD), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onScanUsbMirror,
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Color(0xFF22C55E)),
+                ) {
+                    Text("USB Espejo real", color = Color(0xFF86EFAC), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onScanUsb,
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Color(0xFF3B82F6)),
+                ) {
+                    Text("USB Tablero", color = Color(0xFF93C5FD), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
+                }
             }
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -491,11 +544,11 @@ private fun ControlPanelScreen(
             ) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Guía rápida de botones", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF93C5FD))
-                    HelpLine("Abrir Modo Carro", "Abre el tablero en horizontal con accesos directos a Maps, Waze, Spotify, YouTube Music y llamadas, sin necesitar la radio.")
-                    HelpLine("Conectar a la radio (USB)", "Opcional: proyecta el tablero hacia la pantalla del carro por cable USB.")
+                    HelpLine("Abrir Modo Android Auto", "Abre la interfaz estilo Android Auto (Coolwalk) en tu teléfono con accesos directos a Google Maps, Waze y Spotify, sin necesitar la radio.")
+                    HelpLine("USB Espejo real", "Proyecta la pantalla real de tu teléfono al carro (MediaProjection) para ver Google Maps y Spotify reales en la pantalla del carro.")
+                    HelpLine("USB Tablero", "Proyecta el tablero Coolwalk en un display virtual independiente por QDLink.")
                     HelpLine("Segundo plano", "Minimiza la app y deja la conexión USB esperando en la notificación.")
-                    HelpLine("Superposición / Táctil / Música", "Permisos para proyectar en la radio, controlar toques y ver la canción actual.")
-                    HelpLine("Avanzadas", "Opciones técnicas (protocolo, sniffer de diagnóstico y TCP).")
+                    HelpLine("Táctil (Accesib.) / Música", "Permisos para controlar toques desde el carro y ver la canción actual.")
                 }
             }
         }
@@ -514,7 +567,8 @@ private fun ControlPanelScreen(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        FilterChip(mode == ProjectionMode.LAUNCHER, { onModeChange(ProjectionMode.LAUNCHER) }, { Text("Launcher") })
+                        FilterChip(mode == ProjectionMode.LAUNCHER, { onModeChange(ProjectionMode.LAUNCHER) }, { Text("Tablero") })
+                        FilterChip(mode == ProjectionMode.SCREEN_MIRROR, { onModeChange(ProjectionMode.SCREEN_MIRROR) }, { Text("Espejo real") })
                         FilterChip(mode == ProjectionMode.DIAGNOSTIC, { onModeChange(ProjectionMode.DIAGNOSTIC) }, { Text("Test Video") })
                         FilterChip(mode == ProjectionMode.AA_BRIDGE, { onModeChange(ProjectionMode.AA_BRIDGE) }, { Text("Puente AA") })
                         FilterChip(snifferEnabled, onSnifferToggle, { Text(if (snifferEnabled) "Sniffer: ON" else "Sniffer: OFF") })

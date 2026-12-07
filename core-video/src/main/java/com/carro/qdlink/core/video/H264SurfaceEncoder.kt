@@ -116,6 +116,9 @@ class H264SurfaceEncoder(
                     val bytes = ByteArray(info.size).also { buf.get(it) }
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
                         codecConfig = bytes // SPS + PPS
+                        // Emitir también SPS+PPS por separado como frame clave inicial: los decodificadores
+                        // Neusoft QDLink suelen esperar el paquete CSD antes del primer IDR.
+                        onFrame(EncodedFrame(bytes, info.presentationTimeUs, keyFrame = true))
                     } else {
                         val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                         val csd = codecConfig

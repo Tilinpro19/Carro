@@ -1,5 +1,6 @@
 package com.carro.qdlink
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -29,6 +31,7 @@ import com.carro.qdlink.core.audio.BluetoothAudioMonitor
 import com.carro.qdlink.core.audio.NavigationVoice
 import com.carro.qdlink.core.audio.SteeringWheelController
 import com.carro.qdlink.core.audio.WheelCommand
+import com.carro.qdlink.core.input.GestureInjectionService
 import com.carro.qdlink.core.input.MotionEventInjector
 import com.carro.qdlink.core.input.TouchCoordinateMapper
 import com.carro.qdlink.core.protocol.DialectDetector
@@ -88,6 +91,11 @@ class ProjectionForegroundService : Service() {
     private var currentAccessory: UsbAccessory? = null
     private var activeMode: ProjectionMode = ProjectionMode.LAUNCHER
     private var activeProfile: PowerProfile = PowerProfile.BALANCED
+    private var mediaProjectionResultCode: Int = Activity.RESULT_CANCELED
+    private var mediaProjectionData: Intent? = null
+    private var mirrorDownX: Float = 0f
+    private var mirrorDownY: Float = 0f
+    private var mirrorDownAt: Long = 0L
 
     // Video, Presentation y táctil (Fases 2, 3, 5A, 6)
     private var videoPipeline: VideoPipeline? = null
@@ -146,7 +154,15 @@ class ProjectionForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        goForeground("Esperando radio…")
+        val requestedMode = intent?.projectionMode() ?: activeMode
+        val mpData = intent?.let { IntentCompat.getParcelableExtra(it, EXTRA_MP_DATA, Intent::class.java) }
+        val mpCode = intent?.getIntExtra(EXTRA_MP_RESULT_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
+        if (mpData != null && mpCode == Activity.RESULT_OK) {
+            mediaProjectionResultCode = mpCode
+            mediaProjectionData = mpData
+        }
+        val includeMediaProjection = requestedMode == ProjectionMode.SCREEN_MIRROR && mediaProjectionData != null
+        goForeground("Esperando radio…", includeMediaProjection)
         when (intent?.action) {
             ACTION_START_USB -> {
                 val acc = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
@@ -335,10 +351,20 @@ class ProjectionForegroundService : Service() {
             context = this,
             onError = { err -> SessionRepository.log("✖ encoder: ${err.message}") },
         )
+        val useScreenMirror = activeMode == ProjectionMode.SCREEN_MIRROR && mediaProjectionData != null
         val virtualDisplay = try {
-            pipeline.start(baseCfg)
+            if (useScreenMirror) {
+                val mpm = getSystemService(MediaProjectionManager::class.java)
+                val mp = mpm?.getMediaProjection(mediaProjectionResultCode, mediaProjectionData!!)
+                    ?: error("MediaProjection no disponible")
+                pipeline.startScreenMirror(baseCfg, mp)
+                SessionRepository.log("✔ Espejo de pantalla (MediaProjection) activo ${baseCfg.width}×${baseCfg.height}", level = LogLevel.SUCCESS)
+                null
+            } else {
+                pipeline.start(baseCfg)
+            }
         } catch (t: Throwable) {
-            SessionRepository.log("✖ no se pudo iniciar VideoPipeline: ${t.message}")
+            SessionRepository.log("✖ no se pudo iniciar VideoPipeline: ${t.message}", level = LogLevel.ERROR)
             pipeline.stop()
             return
         }
@@ -350,29 +376,35 @@ class ProjectionForegroundService : Service() {
             SessionRepository.log("térmico → $label")
         }.also { it.start(baseCfg, pipeline) }
 
-        // Fase 2 / 5A: levantar CarPresentation en el VirtualDisplay (hilo principal)
-        mainHandler.post {
-            val pres = CarPresentation(this, virtualDisplay) {
-                val ui by SessionRepository.launcherUi.collectAsState()
-                AutomotiveLauncherScreen(
-                    state = ui,
-                    onSelectTab = SessionRepository::selectTab,
-                    onPlayPause = mediaController::playPause,
-                    onNext = mediaController::next,
-                    onPrevious = mediaController::previous,
-                    onVoiceClick = voiceController::startListening,
-                    onSpeakDemo = { navVoice.speak("En doscientos metros, gira a la derecha.") },
-                )
+        // Fase 2 / 5A: levantar CarPresentation sólo si no estamos en espejo completo MediaProjection
+        if (virtualDisplay != null) {
+            mainHandler.post {
+                val pres = CarPresentation(this, virtualDisplay) {
+                    val ui by SessionRepository.launcherUi.collectAsState()
+                    AutomotiveLauncherScreen(
+                        state = ui,
+                        onSelectTab = SessionRepository::selectTab,
+                        onPlayPause = mediaController::playPause,
+                        onNext = mediaController::next,
+                        onPrevious = mediaController::previous,
+                        onVoiceClick = voiceController::startListening,
+                        onSpeakDemo = { navVoice.speak("En doscientos metros, gira a la derecha.") },
+                    )
+                }
+                runCatching { pres.show() }
+                    .onSuccess {
+                        presentation = pres
+                        touchInjector = MotionEventInjector(pres::injectTouch, mainHandler)
+                        SessionRepository.log("✔ Pantalla proyectada activa en display ${virtualDisplay.displayId}", level = LogLevel.SUCCESS)
+                        mainHandler.postDelayed({ pres.nudgeRedraw() }, 250L)
+                        mainHandler.postDelayed({ pres.nudgeRedraw() }, 800L)
+                    }
+                    .onFailure { err ->
+                        SessionRepository.log("✖ error al mostrar Presentation: ${err.message}", level = LogLevel.ERROR)
+                    }
             }
-            runCatching { pres.show() }
-                .onSuccess {
-                    presentation = pres
-                    touchInjector = MotionEventInjector(pres::injectTouch, mainHandler)
-                    SessionRepository.log("Presentation activa en display ${virtualDisplay.displayId}")
-                }
-                .onFailure { err ->
-                    SessionRepository.log("✖ error al mostrar Presentation: ${err.message} (¿permiso de superposición?)")
-                }
+        } else {
+            SessionRepository.setConnectionHint("Espejo activo: abre Google Maps, Spotify o Modo Carro en tu teléfono.")
         }
 
         // Fase 3: mapeo de coordenadas táctiles (hacia la resolución real del VirtualDisplay)
@@ -405,16 +437,41 @@ class ProjectionForegroundService : Service() {
                 when (msg) {
                     is InboundMessage.Touch -> {
                         val mapper = touchMapper ?: return@collect
-                        val injector = touchInjector ?: return@collect
                         val pt = mapper.map(msg.x, msg.y)
-                        when (msg.action) {
-                            TouchAction.DOWN -> injector.down(msg.pointerId, pt.x, pt.y)
-                            TouchAction.MOVE -> injector.move(msg.pointerId, pt.x, pt.y)
-                            TouchAction.UP -> injector.up(msg.pointerId, pt.x, pt.y)
-                            TouchAction.CANCEL -> injector.cancel()
+                        val injector = touchInjector
+                        if (injector != null) {
+                            when (msg.action) {
+                                TouchAction.DOWN -> injector.down(msg.pointerId, pt.x, pt.y)
+                                TouchAction.MOVE -> injector.move(msg.pointerId, pt.x, pt.y)
+                                TouchAction.UP -> injector.up(msg.pointerId, pt.x, pt.y)
+                                TouchAction.CANCEL -> injector.cancel()
+                            }
+                        } else if (activeMode == ProjectionMode.SCREEN_MIRROR) {
+                            // En espejo completo, inyectar gestos sobre el teléfono vía Accesibilidad
+                            val dm = resources.displayMetrics
+                            val sx = (pt.x / baseCfg.width.coerceAtLeast(1)) * dm.widthPixels
+                            val sy = (pt.y / baseCfg.height.coerceAtLeast(1)) * dm.heightPixels
+                            when (msg.action) {
+                                TouchAction.DOWN -> {
+                                    mirrorDownX = sx; mirrorDownY = sy
+                                    mirrorDownAt = System.currentTimeMillis()
+                                }
+                                TouchAction.UP -> {
+                                    val dur = (System.currentTimeMillis() - mirrorDownAt).coerceIn(40L, 600L)
+                                    val path = android.graphics.Path().apply {
+                                        moveTo(mirrorDownX, mirrorDownY)
+                                        lineTo(sx, sy)
+                                    }
+                                    GestureInjectionService.instance?.dispatchStroke(Display.DEFAULT_DISPLAY, path, dur)
+                                }
+                                else -> Unit
+                            }
                         }
                     }
-                    InboundMessage.KeyFrameRequest -> pipeline.requestKeyFrame()
+                    InboundMessage.KeyFrameRequest -> {
+                        pipeline.requestKeyFrame()
+                        mainHandler.post { presentation?.nudgeRedraw() }
+                    }
                     is InboundMessage.VideoControl -> if (msg.enabled) pipeline.resume() else pipeline.pause()
                     else -> Unit
                 }
@@ -518,15 +575,20 @@ class ProjectionForegroundService : Service() {
         return HexSniffer(file, onLine = { SessionRepository.log(it, timestamp = false) })
     }
 
-    private fun goForeground(text: String) {
+    private fun goForeground(text: String, withMediaProjection: Boolean = false) {
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW)
             )
         }
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (withMediaProjection) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            }
+        } else 0
         ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), type)
     }
 
@@ -593,6 +655,8 @@ class ProjectionForegroundService : Service() {
         const val EXTRA_MODE = "mode"
         const val EXTRA_POWER_PROFILE = "power_profile"
         const val EXTRA_SNIFFER = "sniffer"
+        const val EXTRA_MP_RESULT_CODE = "mp_result_code"
+        const val EXTRA_MP_DATA = "mp_data"
         private const val CHANNEL_ID = "qdlink"
         private const val NOTIF_ID = 1
 
@@ -603,6 +667,8 @@ class ProjectionForegroundService : Service() {
             mode: ProjectionMode = ProjectionMode.LAUNCHER,
             profile: PowerProfile = PowerProfile.BALANCED,
             snifferEnabled: Boolean = false,
+            mpResultCode: Int = Activity.RESULT_CANCELED,
+            mpData: Intent? = null,
         ) {
             val i = Intent(ctx, ProjectionForegroundService::class.java)
                 .setAction(ACTION_START_USB)
@@ -611,6 +677,8 @@ class ProjectionForegroundService : Service() {
                 .putExtra(EXTRA_MODE, mode.name)
                 .putExtra(EXTRA_POWER_PROFILE, profile.name)
                 .putExtra(EXTRA_SNIFFER, snifferEnabled)
+                .putExtra(EXTRA_MP_RESULT_CODE, mpResultCode)
+                .putExtra(EXTRA_MP_DATA, mpData)
             ContextCompat.startForegroundService(ctx, i)
         }
 

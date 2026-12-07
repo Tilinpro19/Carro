@@ -15,7 +15,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-enum class ProjectionMode { LAUNCHER, DIAGNOSTIC, AA_BRIDGE }
+enum class ProjectionMode { LAUNCHER, SCREEN_MIRROR, DIAGNOSTIC, AA_BRIDGE }
 
 enum class LogLevel { INFO, SUCCESS, WARN, ERROR, FRAME }
 

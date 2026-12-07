@@ -1,6 +1,9 @@
 package com.carro.qdlink.core.video
 
 import android.content.Context
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.projection.MediaProjection
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -29,6 +32,8 @@ class VideoPipeline(
 
     private var encoder: H264SurfaceEncoder? = null
     private var projection: ProjectionDisplay? = null
+    private var mirrorDisplay: VirtualDisplay? = null
+    private var mediaProjection: MediaProjection? = null
     @Volatile private var waitingForKey = true
     @Volatile private var paused = false
 
@@ -49,6 +54,38 @@ class VideoPipeline(
     }
 
     /**
+     * Inicia captura de pantalla real del teléfono usando [MediaProjection] (espejo completo:
+     * permite ver Google Maps real, Spotify real o cualquier app directamente en la radio QDLink).
+     */
+    @Synchronized
+    fun startScreenMirror(config: VideoConfig, mp: MediaProjection) {
+        check(encoder == null) { "pipeline already started" }
+        val enc = newEncoder(config)
+        mp.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                Log.i(TAG, "MediaProjection stopped by system")
+            }
+        }, handler)
+        val vd = mp.createVirtualDisplay(
+            "QDLink-Mirror",
+            config.width,
+            config.height,
+            config.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            enc.inputSurface,
+            null,
+            handler,
+        ) ?: run {
+            enc.release()
+            error("createVirtualDisplay(MediaProjection) devolvió null")
+        }
+        mediaProjection = mp
+        mirrorDisplay = vd
+        encoder = enc
+        Log.i(TAG, "started MediaProjection mirror $config")
+    }
+
+    /**
      * Aplica una configuración nueva. Si sólo cambia el bitrate se hace en caliente; si cambian
      * resolución o FPS se crea un encoder nuevo y se le reasigna la Surface al display (sin
      * destruir la Presentation).
@@ -56,7 +93,9 @@ class VideoPipeline(
     @Synchronized
     fun reconfigure(newConfig: VideoConfig) {
         val old = encoder ?: return
-        val p = projection ?: return
+        val p = projection
+        val m = mirrorDisplay
+        if (p == null && m == null) return
         if (old.config == newConfig) return
         if (old.config.copy(bitrateBps = newConfig.bitrateBps) == newConfig) {
             old.setBitrate(newConfig.bitrateBps)
@@ -67,9 +106,13 @@ class VideoPipeline(
         if (old.config.width != newConfig.width || old.config.height != newConfig.height ||
             old.config.densityDpi != newConfig.densityDpi
         ) {
-            p.resize(newConfig.width, newConfig.height, newConfig.densityDpi)
+            p?.resize(newConfig.width, newConfig.height, newConfig.densityDpi)
+            m?.resize(newConfig.width, newConfig.height, newConfig.densityDpi)
         }
-        if (!paused) p.setSurface(enc.inputSurface)
+        if (!paused) {
+            p?.setSurface(enc.inputSurface)
+            m?.surface = enc.inputSurface
+        }
         encoder = enc
         old.release()
         waitingForKey = true
@@ -81,6 +124,7 @@ class VideoPipeline(
     fun pause() {
         paused = true
         projection?.setSurface(null)
+        mirrorDisplay?.surface = null
     }
 
     @Synchronized
@@ -88,6 +132,7 @@ class VideoPipeline(
         paused = false
         val enc = encoder ?: return
         projection?.setSurface(enc.inputSurface)
+        mirrorDisplay?.surface = enc.inputSurface
         waitingForKey = true
         enc.requestKeyFrame()
     }
@@ -101,10 +146,15 @@ class VideoPipeline(
     fun stop() {
         // Orden: desconectar display → liberar encoder → liberar display → hilo.
         projection?.setSurface(null)
+        mirrorDisplay?.surface = null
         encoder?.release()
         encoder = null
         projection?.release()
         projection = null
+        mirrorDisplay?.release()
+        mirrorDisplay = null
+        runCatching { mediaProjection?.stop() }
+        mediaProjection = null
         _frames.close()
         thread.quitSafely()
         Log.i(TAG, "stopped (produced=${produced.get()} dropped=${dropped.get()})")
