@@ -8,6 +8,20 @@ import android.os.Bundle
 import android.os.Handler
 import android.util.Log
 import android.view.Surface
+import java.nio.ByteBuffer
+
+/**
+ * Callback opcional zero-copy: recibe el [ByteBuffer] directo de [MediaCodec] antes de liberarlo.
+ * Si devuelve `true`, el frame ya fue enviado (p. ej. vía Rust `writev`) y se evita copiarlo a un [ByteArray].
+ */
+typealias DirectFrameConsumer = (
+    buffer: ByteBuffer,
+    offset: Int,
+    length: Int,
+    csdPrefix: ByteArray?,
+    ptsUs: Long,
+    keyFrame: Boolean,
+) -> Boolean
 
 /**
  * Encoder H.264 por hardware alimentado por Surface (zero-copy desde el VirtualDisplay).
@@ -21,6 +35,7 @@ class H264SurfaceEncoder(
     private val handler: Handler,
     private val onFrame: (EncodedFrame) -> Unit,
     private val onError: (Throwable) -> Unit,
+    private val onDirectFrame: DirectFrameConsumer? = null,
 ) {
     private val codec: MediaCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
 
@@ -111,21 +126,41 @@ class H264SurfaceEncoder(
             try {
                 val buf = codec.getOutputBuffer(index)
                 if (buf != null && info.size > 0) {
-                    buf.position(info.offset)
-                    buf.limit(info.offset + info.size)
-                    val bytes = ByteArray(info.size).also { buf.get(it) }
-                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                    val isConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                    val isKey = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                    val direct = onDirectFrame
+                    if (isConfig) {
+                        buf.position(info.offset)
+                        buf.limit(info.offset + info.size)
+                        val bytes = ByteArray(info.size).also { buf.get(it) }
                         codecConfig = bytes // SPS + PPS
-                        // Emitir también SPS+PPS por separado como frame clave inicial: los decodificadores
-                        // Neusoft QDLink suelen esperar el paquete CSD antes del primer IDR.
-                        onFrame(EncodedFrame(bytes, info.presentationTimeUs, keyFrame = true))
+                        // Emitir también SPS+PPS por separado como frame clave inicial.
+                        val handled = direct != null && buf.isDirect &&
+                            direct(buf, info.offset, info.size, null, info.presentationTimeUs, true)
+                        if (!handled) {
+                            onFrame(EncodedFrame(bytes, info.presentationTimeUs, keyFrame = true))
+                        }
+                    } else if (direct != null && buf.isDirect) {
+                        val csd = if (isKey) codecConfig else null
+                        val handled = direct(buf, info.offset, info.size, csd, info.presentationTimeUs, isKey)
+                        if (!handled) {
+                            buf.position(info.offset)
+                            buf.limit(info.offset + info.size)
+                            val bytes = ByteArray(info.size).also { buf.get(it) }
+                            val data = if (isKey && csd != null && !NalUnits.containsType(bytes, NalUnits.TYPE_SPS)) {
+                                csd + bytes
+                            } else bytes
+                            onFrame(EncodedFrame(data, info.presentationTimeUs, isKey))
+                        }
                     } else {
-                        val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                        buf.position(info.offset)
+                        buf.limit(info.offset + info.size)
+                        val bytes = ByteArray(info.size).also { buf.get(it) }
                         val csd = codecConfig
-                        val data = if (key && csd != null && !NalUnits.containsType(bytes, NalUnits.TYPE_SPS)) {
+                        val data = if (isKey && csd != null && !NalUnits.containsType(bytes, NalUnits.TYPE_SPS)) {
                             csd + bytes
                         } else bytes
-                        onFrame(EncodedFrame(data, info.presentationTimeUs, key))
+                        onFrame(EncodedFrame(data, info.presentationTimeUs, isKey))
                     }
                 }
                 codec.releaseOutputBuffer(index, false)

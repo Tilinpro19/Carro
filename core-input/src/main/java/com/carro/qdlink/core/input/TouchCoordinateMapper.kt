@@ -42,5 +42,35 @@ data class TouchCoordinateMapper(
     companion object {
         /** Mapeo 1:1 (la radio ya reporta coordenadas en píxeles de video). */
         fun identity(width: Int, height: Int) = TouchCoordinateMapper(width - 1, height - 1, width, height)
+
+        /**
+         * Mapea un punto en el frame de video proyectado ([videoWidth]×[videoHeight]) a coordenadas
+         * reales de la pantalla física del teléfono ([screenWidth]×[screenHeight]), compensando
+         * el letterboxing/pillarboxing que aplica `MediaProjection` cuando las relaciones de
+         * aspecto difieren (p. ej. teléfono 20:9 en radio 16:9 o 5:3, o en vertical).
+         */
+        fun mapMirrorToScreen(
+            videoX: Float,
+            videoY: Float,
+            videoWidth: Int,
+            videoHeight: Int,
+            screenWidth: Int,
+            screenHeight: Int,
+        ): Point {
+            val vw = videoWidth.coerceAtLeast(1).toFloat()
+            val vh = videoHeight.coerceAtLeast(1).toFloat()
+            val sw = screenWidth.coerceAtLeast(1).toFloat()
+            val sh = screenHeight.coerceAtLeast(1).toFloat()
+
+            val scale = minOf(vw / sw, vh / sh)
+            val contentW = sw * scale
+            val contentH = sh * scale
+            val offsetX = (vw - contentW) * 0.5f
+            val offsetY = (vh - contentH) * 0.5f
+
+            val sx = ((videoX - offsetX) / scale).coerceIn(0f, sw - 1f)
+            val sy = ((videoY - offsetY) / scale).coerceIn(0f, sh - 1f)
+            return Point(sx, sy)
+        }
     }
 }

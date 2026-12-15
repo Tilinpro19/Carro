@@ -35,4 +35,28 @@ class TouchCoordinateMapperTest {
         assertEquals(100f, m.map(100, 50).x, eps)
         assertEquals(50f, m.map(100, 50).y, eps)
     }
+
+    @Test fun mirrorLandscapeLetterboxMapsCenterAndEdges() {
+        // Teléfono 2400x1080 (20:9) proyectado en radio 800x480 (5:3):
+        // scale = 800/2400 = 1/3, content = 800x360, offsetY = 60
+        val center = TouchCoordinateMapper.mapMirrorToScreen(400f, 240f, 800, 480, 2400, 1080)
+        assertEquals(1200f, center.x, 0.5f)
+        assertEquals(540f, center.y, 0.5f)
+
+        val topContent = TouchCoordinateMapper.mapMirrorToScreen(0f, 60f, 800, 480, 2400, 1080)
+        assertEquals(0f, topContent.x, 0.5f)
+        assertEquals(0f, topContent.y, 0.5f)
+
+        val bottomContent = TouchCoordinateMapper.mapMirrorToScreen(799f, 420f, 800, 480, 2400, 1080)
+        assertEquals(2397f, bottomContent.x, 1f)
+        assertEquals(1079f, bottomContent.y, 0.5f)
+    }
+
+    @Test fun mirrorPortraitPillarboxMapsCenter() {
+        // Teléfono en vertical 1080x2400 proyectado en radio 800x480:
+        // scale = 480/2400 = 0.2, content = 216x480, offsetX = 292
+        val center = TouchCoordinateMapper.mapMirrorToScreen(400f, 240f, 800, 480, 1080, 2400)
+        assertEquals(540f, center.x, 0.5f)
+        assertEquals(1200f, center.y, 0.5f)
+    }
 }

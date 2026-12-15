@@ -1,0 +1,23 @@
+[package]
+name = "qdlink_core"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-lightweight zero-copy Neusoft QDLink (!BIN / A6A6 / 5A5A) native backend for Android"
+
+[lib]
+name = "qdlink_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+android = ["dep:jni"]
+
+[dependencies]
+jni = { version = "0.21", optional = true }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

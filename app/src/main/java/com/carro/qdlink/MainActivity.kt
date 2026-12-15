@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
     private val usbManager by lazy { getSystemService(UsbManager::class.java) }
     private val mediaProjectionManager by lazy { getSystemService(MediaProjectionManager::class.java) }
     private var forcedVariant by mutableStateOf<DialectDetector.Variant?>(null)
-    private var mode by mutableStateOf(ProjectionMode.LAUNCHER)
+    private var mode by mutableStateOf(ProjectionMode.SCREEN_MIRROR)
     private var powerProfile by mutableStateOf(PowerProfile.BALANCED)
     private var snifferEnabled by mutableStateOf(false)
     private var localPreview by mutableStateOf(false)
@@ -307,7 +307,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent?.action != UsbManager.ACTION_USB_ACCESSORY_ATTACHED) return
+        if (intent == null) return
+        if (intent.getBooleanExtra(EXTRA_OPEN_CAR_MODE, false)) {
+            if (!localPreview) startLocalPreview()
+            return
+        }
+        if (intent.action != UsbManager.ACTION_USB_ACCESSORY_ATTACHED) return
         val acc = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
         SessionRepository.log("USB_ACCESSORY_ATTACHED: ${acc?.manufacturer}/${acc?.model}")
         if (acc == null) return
@@ -386,6 +391,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val ACTION_USB_PERMISSION = "com.carro.qdlink.USB_PERMISSION"
+        const val EXTRA_OPEN_CAR_MODE = "open_car_mode"
     }
 }
 
@@ -469,21 +475,21 @@ private fun ControlPanelScreen(
 
         if (!isRunning) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
+                Button(
                     onClick = onScanUsbMirror,
-                    modifier = Modifier.weight(1f).height(42.dp),
+                    modifier = Modifier.weight(1.3f).height(44.dp),
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Color(0xFF22C55E)),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A), contentColor = Color.White),
                 ) {
-                    Text("USB Espejo real", color = Color(0xFF86EFAC), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
+                    Text("Conectar USB (Maps · Spotify)", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onScanUsb,
-                    modifier = Modifier.weight(1f).height(42.dp),
+                    modifier = Modifier.weight(0.7f).height(44.dp),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, Color(0xFF3B82F6)),
                 ) {
-                    Text("USB Tablero", color = Color(0xFF93C5FD), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
+                    Text("Solo tablero", color = Color(0xFF93C5FD), fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1)
                 }
             }
         } else {

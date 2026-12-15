@@ -29,8 +29,9 @@ class GestureInjectionService : AccessibilityService() {
     }
 
     fun dispatchStroke(displayId: Int, path: Path, durationMs: Long): Boolean {
+        val safeDuration = durationMs.coerceIn(35L, 2_500L)
         val builder = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(1, 59_000)))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, safeDuration))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) builder.setDisplayId(displayId)
         return dispatchGesture(builder.build(), null, null)
     }

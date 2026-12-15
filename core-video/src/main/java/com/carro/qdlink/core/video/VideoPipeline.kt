@@ -22,6 +22,7 @@ class VideoPipeline(
     private val context: Context,
     private val onError: (Throwable) -> Unit = {},
     queueCapacity: Int = 6,
+    private val onDirectFrame: DirectFrameConsumer? = null,
 ) {
     private val thread = HandlerThread("qdlink-encoder").apply { start() }
     private val handler = Handler(thread.looper)
@@ -160,8 +161,37 @@ class VideoPipeline(
         Log.i(TAG, "stopped (produced=${produced.get()} dropped=${dropped.get()})")
     }
 
-    private fun newEncoder(config: VideoConfig): H264SurfaceEncoder =
-        H264SurfaceEncoder(config, handler, ::onEncoded, onError).also { it.start() }
+    private fun newEncoder(config: VideoConfig): H264SurfaceEncoder {
+        val directConsumer: DirectFrameConsumer? = onDirectFrame?.let { consumer ->
+            { buf, offset, length, csd, ptsUs, keyFrame ->
+                produced.incrementAndGet()
+                if (waitingForKey) {
+                    if (!keyFrame) {
+                        dropped.incrementAndGet()
+                        true // descartado sin copiar a JVM
+                    } else {
+                        waitingForKey = false
+                        val ok = consumer(buf, offset, length, csd, ptsUs, true)
+                        if (!ok) {
+                            dropped.incrementAndGet()
+                            waitingForKey = true
+                            encoder?.requestKeyFrame()
+                        }
+                        true
+                    }
+                } else {
+                    val ok = consumer(buf, offset, length, csd, ptsUs, keyFrame)
+                    if (!ok) {
+                        dropped.incrementAndGet()
+                        waitingForKey = true
+                        encoder?.requestKeyFrame()
+                    }
+                    true
+                }
+            }
+        }
+        return H264SurfaceEncoder(config, handler, ::onEncoded, onError, directConsumer).also { it.start() }
+    }
 
     private fun onEncoded(f: EncodedFrame) {
         produced.incrementAndGet()

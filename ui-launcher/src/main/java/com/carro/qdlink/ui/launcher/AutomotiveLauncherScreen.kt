@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -111,22 +110,6 @@ data class LauncherUiState(
     val resolutionLabel: String = "1280×720",
     val thermalLabel: String = "Térmico: Normal",
 )
-
-// Conservado por compatibilidad con MapPanel.kt
-internal object HudPalette {
-    val VoidBg = Color(0xFF0A0B0D)
-    val RailBg = Color(0xFF101216)
-    val PanelBg = Color(0xFF15181E)
-    val PanelBorder = Color(0xFF333942)
-    val HelldiverYellow = Color(0xFFFFE81F)
-    val OrbitalBlue = Color(0xFF38BDF8)
-    val StratagemRed = Color(0xFFE53935)
-    val TacticalAmber = Color(0xFFF59E0B)
-    val TextPrimary = Color(0xFFF5F5F0)
-    val TextMuted = Color(0xFF9CA3AF)
-    val CutPanel = CutCornerShape(topStart = 14.dp, bottomEnd = 14.dp, topEnd = 2.dp, bottomStart = 2.dp)
-    val CutButton = CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp, topEnd = 2.dp, bottomStart = 2.dp)
-}
 
 // Paleta Android Auto Coolwalk (oscuro moderno, tarjetas redondeadas, acentos Maps + Spotify)
 private object Coolwalk {
@@ -1146,7 +1129,7 @@ private fun openGoogleMaps(context: Context, destination: String?) {
 private fun openGoogleMapsNavigation(context: Context, query: String) {
     val nav = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=${Uri.encode(query)}")).apply {
         setPackage("com.google.android.apps.maps")
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
     }
     runCatching { context.startActivity(nav) }.onFailure {
         launchCarApp(context, "Google Maps", "com.google.android.apps.maps", Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(query)}")))
@@ -1159,7 +1142,7 @@ private fun launchCarApp(context: Context, label: String, packageName: String?, 
         Toast.makeText(context, "$label no está instalada en este teléfono", Toast.LENGTH_SHORT).show()
         return
     }
-    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
     runCatching { context.startActivity(intent) }.onFailure {
         Toast.makeText(context, "No se pudo abrir $label", Toast.LENGTH_SHORT).show()
     }

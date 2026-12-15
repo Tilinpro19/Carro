@@ -31,12 +31,15 @@ import com.carro.qdlink.core.audio.BluetoothAudioMonitor
 import com.carro.qdlink.core.audio.NavigationVoice
 import com.carro.qdlink.core.audio.SteeringWheelController
 import com.carro.qdlink.core.audio.WheelCommand
+import com.carro.qdlink.core.input.AccessibilityTouchSink
 import com.carro.qdlink.core.input.GestureInjectionService
 import com.carro.qdlink.core.input.MotionEventInjector
 import com.carro.qdlink.core.input.TouchCoordinateMapper
 import com.carro.qdlink.core.protocol.DialectDetector
 import com.carro.qdlink.core.protocol.DisplayCapabilities
 import com.carro.qdlink.core.protocol.InboundMessage
+import com.carro.qdlink.core.protocol.NativeQdLinkBridge
+import com.carro.qdlink.core.protocol.NativeQdLinkSession
 import com.carro.qdlink.core.protocol.NeusoftQdLinkSession
 import com.carro.qdlink.core.protocol.PhoneDeviceInfo
 import com.carro.qdlink.core.protocol.SessionEvent
@@ -48,6 +51,7 @@ import com.carro.qdlink.core.transport.HexSniffer
 import com.carro.qdlink.core.transport.TcpSocketTransport
 import com.carro.qdlink.core.transport.TransportChannel
 import com.carro.qdlink.core.transport.UsbAoaTransport
+import com.carro.qdlink.core.video.DirectFrameConsumer
 import com.carro.qdlink.core.video.PowerProfile
 import com.carro.qdlink.core.video.ThermalVideoController
 import com.carro.qdlink.core.video.VideoConfig
@@ -87,22 +91,22 @@ class ProjectionForegroundService : Service() {
     // Transporte y protocolo (Fase 1 / 5B)
     private var transport: TransportChannel? = null
     private var session: NeusoftQdLinkSession? = null
+    private var nativeSession: NativeQdLinkSession? = null
     private var aaBridge: AndroidAutoBridge? = null
     private var currentAccessory: UsbAccessory? = null
-    private var activeMode: ProjectionMode = ProjectionMode.LAUNCHER
+    private var activeMode: ProjectionMode = ProjectionMode.SCREEN_MIRROR
     private var activeProfile: PowerProfile = PowerProfile.BALANCED
     private var mediaProjectionResultCode: Int = Activity.RESULT_CANCELED
     private var mediaProjectionData: Intent? = null
-    private var mirrorDownX: Float = 0f
-    private var mirrorDownY: Float = 0f
-    private var mirrorDownAt: Long = 0L
 
-    // Video, Presentation y táctil (Fases 2, 3, 5A, 6)
+    // Video, Presentation, Dock flotante y táctil (Fases 2, 3, 5A, 6)
     private var videoPipeline: VideoPipeline? = null
     private var thermalController: ThermalVideoController? = null
     private var presentation: CarPresentation? = null
+    private var dockOverlay: CarDockOverlay? = null
     private var touchMapper: TouchCoordinateMapper? = null
     private var touchInjector: MotionEventInjector? = null
+    private var mirrorTouchSink: AccessibilityTouchSink? = null
     private val projectionJobs = mutableListOf<Job>()
 
     // Audio, volante, media y voz (Fases 4 y 5A)
@@ -149,7 +153,12 @@ class ProjectionForegroundService : Service() {
                 SessionRepository.log("BT: ${bt.summary()}")
             }
         }
-        scope.launch { mediaController.nowPlaying.collect { SessionRepository.setNowPlaying(it) } }
+        scope.launch {
+            mediaController.nowPlaying.collect { np ->
+                SessionRepository.setNowPlaying(np)
+                dockOverlay?.updatePlaying(np.isPlaying)
+            }
+        }
         scope.launch { voiceController.state.collect { SessionRepository.setVoice(it) } }
     }
 
@@ -190,11 +199,14 @@ class ProjectionForegroundService : Service() {
                 )
             }
             ACTION_SEND_PROBE -> {
-                val active = session
-                if (active == null) {
-                    SessionRepository.log("⚠ no hay sesión activa para enviar saludo", level = LogLevel.WARN)
+                val activeRust = nativeSession
+                val activeKt = session
+                if (activeRust != null) {
+                    scope.launch(Dispatchers.IO) { activeRust.sendProbe() }
+                } else if (activeKt != null) {
+                    scope.launch { activeKt.sendProbe() }
                 } else {
-                    scope.launch { active.sendProbe() }
+                    SessionRepository.log("⚠ no hay sesión activa para enviar saludo", level = LogLevel.WARN)
                 }
             }
             ACTION_STOP -> {
@@ -213,7 +225,8 @@ class ProjectionForegroundService : Service() {
         profile: PowerProfile,
         snifferEnabled: Boolean,
     ) {
-        val sessionAlive = session?.let { it.state.value !is SessionState.Closed } == true
+        val sessionAlive = session?.let { it.state.value !is SessionState.Closed } == true ||
+            nativeSession?.let { it.state.value !is SessionState.Closed } == true
         if (acc == currentAccessory && (sessionAlive || aaBridge != null)) {
             SessionRepository.log("accesorio ya en uso, ignorando attach duplicado")
             return
@@ -221,11 +234,106 @@ class ProjectionForegroundService : Service() {
         val info = AccessoryInfo.from(acc)
         SessionRepository.setAccessory(info)
         SessionRepository.log("✔ accesorio detectado: $info", level = LogLevel.SUCCESS)
+
+        // Si libqdlink_core.so (Rust) está presente y el sniffer está apagado, usar motor nativo zero-copy.
+        if (mode != ProjectionMode.AA_BRIDGE && !snifferEnabled && NativeQdLinkBridge.isAvailable) {
+            SessionRepository.setSnifferFile(null)
+            startNativeRustUsb(acc, forced, mode, profile)
+            return
+        }
+
         val sniffer = if (snifferEnabled) newSniffer().also { it.note("ACCESSORY $info") } else {
             SessionRepository.setSnifferFile(null)
             null
         }
         startTransport(UsbAoaTransport(this, acc, sniffer), forced, mode, profile, acc)
+    }
+
+    private fun startNativeRustUsb(
+        acc: UsbAccessory,
+        forced: DialectDetector.Variant?,
+        mode: ProjectionMode,
+        profile: PowerProfile,
+    ) {
+        stopSession("restart")
+        currentAccessory = acc
+        activeMode = mode
+        activeProfile = profile
+        SessionRepository.setVideoStats("0 frames (Rust)")
+        SessionRepository.setBridgeStatus(null)
+        SessionRepository.setState(SessionState.Connecting)
+
+        projectionJobs += scope.launch(Dispatchers.IO) {
+            val usbManager = getSystemService(UsbManager::class.java)
+            if (usbManager == null || !usbManager.hasPermission(acc)) {
+                SessionRepository.setState(SessionState.Closed("sin permiso USB para accesorio AOA"))
+                return@launch
+            }
+            var pfd = usbManager.openAccessory(acc)
+            if (pfd == null) {
+                repeat(3) { attempt ->
+                    runCatching { Thread.sleep(250L * (attempt + 1)) }
+                    pfd = usbManager.openAccessory(acc)
+                    if (pfd != null) return@repeat
+                }
+            }
+            val opened = pfd
+            if (opened == null) {
+                SessionRepository.setState(SessionState.Closed("openAccessory devolvió null tras reintentos"))
+                return@launch
+            }
+
+            val ns = NativeQdLinkSession(opened, buildPhoneDeviceInfo(), forced)
+            nativeSession = ns
+
+            projectionJobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                ns.state.collect { st ->
+                    SessionRepository.setState(st)
+                    SessionRepository.log("estado → $st")
+                    updateNotification(st.toString())
+                    SessionRepository.setConnectionHint(hintForState(st))
+                    when (st) {
+                        is SessionState.Active -> startVideoAndTouch(
+                            inboundFlow = ns.inbound,
+                            caps = st.caps,
+                            host = st.host,
+                            onUpdateFrameSize = ns::updateEncodedFrameSize,
+                            onDirectFrame = { buf, off, len, csd, _, _ ->
+                                val ok = ns.sendVideoDirect(buf, off, len, csd)
+                                val (sentFrames, sentBytes) = ns.videoStats()
+                                if (sentFrames > 0L && sentFrames % 60L == 0L) {
+                                    val mb = sentBytes / (1024.0 * 1024.0)
+                                    val drop = videoPipeline?.dropped?.get() ?: 0L
+                                    SessionRepository.setVideoStats(
+                                        "$sentFrames frames · %.1f MB · %d drop (Rust)".format(Locale.US, mb, drop)
+                                    )
+                                }
+                                ok
+                            },
+                            onSendVideoBytes = null,
+                            videoStatsProvider = ns::videoStats,
+                        )
+                        is SessionState.Closed -> {
+                            stopVideoAndPresentation()
+                            currentAccessory = null
+                            if (nativeSession === ns) nativeSession = null
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+            projectionJobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                ns.events.collect { e ->
+                    when (e) {
+                        is SessionEvent.Info -> SessionRepository.log("ℹ ${e.message}")
+                        is SessionEvent.Error -> SessionRepository.log("✖ ${e.message}", level = LogLevel.ERROR)
+                        is SessionEvent.FrameIn -> SessionRepository.log("⇐ ${e.frame}", level = LogLevel.FRAME)
+                        is SessionEvent.FrameOut -> SessionRepository.log("⇒ ${e.frame}", level = LogLevel.FRAME)
+                    }
+                }
+            }
+            ns.start()
+        }
     }
 
     private fun startTransport(
@@ -284,7 +392,15 @@ class ProjectionForegroundService : Service() {
                 updateNotification(st.toString())
                 SessionRepository.setConnectionHint(hintForState(st))
                 when (st) {
-                    is SessionState.Active -> startVideoAndTouch(s, st.caps, st.host)
+                    is SessionState.Active -> startVideoAndTouch(
+                        inboundFlow = s.inbound,
+                        caps = st.caps,
+                        host = st.host,
+                        onUpdateFrameSize = s::updateEncodedFrameSize,
+                        onDirectFrame = null,
+                        onSendVideoBytes = s::sendVideo,
+                        videoStatsProvider = s::videoStats,
+                    )
                     is SessionState.Closed -> {
                         stopVideoAndPresentation()
                         currentAccessory = null
@@ -330,9 +446,13 @@ class ProjectionForegroundService : Service() {
     }
 
     private fun startVideoAndTouch(
-        s: NeusoftQdLinkSession,
+        inboundFlow: kotlinx.coroutines.flow.Flow<InboundMessage>,
         caps: DisplayCapabilities,
         host: InboundMessage.CapabilityRequest?,
+        onUpdateFrameSize: (Int, Int) -> Unit,
+        onDirectFrame: DirectFrameConsumer?,
+        onSendVideoBytes: (suspend (ByteArray, Long, Boolean) -> Boolean)?,
+        videoStatsProvider: () -> Pair<Long, Long>,
     ) {
         if (videoPipeline != null) return
         val baseCfg = VideoConfig.fromProfile(
@@ -341,7 +461,7 @@ class ProjectionForegroundService : Service() {
             densityDpi = caps.densityDpi,
             profile = activeProfile,
         )
-        s.updateEncodedFrameSize(baseCfg.width, baseCfg.height)
+        onUpdateFrameSize(baseCfg.width, baseCfg.height)
         SessionRepository.setResolution("${baseCfg.width}×${baseCfg.height} · ${activeProfile.name}")
         SessionRepository.selectTab(
             if (activeMode == ProjectionMode.DIAGNOSTIC) LauncherTab.DIAGNOSTIC else LauncherTab.HOME
@@ -350,6 +470,7 @@ class ProjectionForegroundService : Service() {
         val pipeline = VideoPipeline(
             context = this,
             onError = { err -> SessionRepository.log("✖ encoder: ${err.message}") },
+            onDirectFrame = onDirectFrame,
         )
         val useScreenMirror = activeMode == ProjectionMode.SCREEN_MIRROR && mediaProjectionData != null
         val virtualDisplay = try {
@@ -404,7 +525,26 @@ class ProjectionForegroundService : Service() {
                     }
             }
         } else {
-            SessionRepository.setConnectionHint("Espejo activo: abre Google Maps, Spotify o Modo Carro en tu teléfono.")
+            mirrorTouchSink = AccessibilityTouchSink { Display.DEFAULT_DISPLAY }
+            val dock = CarDockOverlay(
+                context = this,
+                onPlayPause = mediaController::playPause,
+                onNext = mediaController::next,
+                onOpenHome = ::openCoolwalkHome,
+            )
+            dockOverlay = dock
+            val dockShown = dock.show()
+            dock.updatePlaying(mediaController.nowPlaying.value.isPlaying)
+            if (dockShown) {
+                SessionRepository.log("✔ Dock flotante Coolwalk activo (Maps · Waze · Spotify)", level = LogLevel.SUCCESS)
+            } else {
+                SessionRepository.log("⚠ Activa permiso de Superposición para ver la barra lateral flotante sobre Maps/Spotify", level = LogLevel.WARN)
+            }
+            if (!GestureInjectionService.isAvailable) {
+                SessionRepository.log("⚠ Activa Accesibilidad para tocar Google Maps, Waze y Spotify desde la pantalla del carro", level = LogLevel.WARN)
+            }
+            openCoolwalkHome()
+            SessionRepository.setConnectionHint("Espejo activo: usa la barra lateral o toca Maps, Waze o Spotify.")
         }
 
         // Fase 3: mapeo de coordenadas táctiles (hacia la resolución real del VirtualDisplay)
@@ -416,24 +556,26 @@ class ProjectionForegroundService : Service() {
             TouchCoordinateMapper(caps.width - 1, caps.height - 1, baseCfg.width, baseCfg.height)
         }
 
-        // Hilo de envío de video H.264 hacia la radio
-        projectionJobs += scope.launch(Dispatchers.IO) {
-            for (frame in pipeline.frames) {
-                val ok = s.sendVideo(frame.data, frame.ptsUs, frame.keyFrame)
-                val (sentFrames, sentBytes) = s.videoStats()
-                if (sentFrames % 60L == 0L) {
-                    val mb = sentBytes / (1024.0 * 1024.0)
-                    SessionRepository.setVideoStats(
-                        "$sentFrames frames · %.1f MB · %d drop".format(Locale.US, mb, pipeline.dropped.get())
-                    )
+        // Hilo de envío de video H.264 hacia la radio (solo necesario en fallback Kotlin; Rust envía directo en onDirectFrame)
+        if (onSendVideoBytes != null) {
+            projectionJobs += scope.launch(Dispatchers.IO) {
+                for (frame in pipeline.frames) {
+                    val ok = onSendVideoBytes(frame.data, frame.ptsUs, frame.keyFrame)
+                    val (sentFrames, sentBytes) = videoStatsProvider()
+                    if (sentFrames % 60L == 0L) {
+                        val mb = sentBytes / (1024.0 * 1024.0)
+                        SessionRepository.setVideoStats(
+                            "$sentFrames frames · %.1f MB · %d drop".format(Locale.US, mb, pipeline.dropped.get())
+                        )
+                    }
+                    if (!ok) break
                 }
-                if (!ok) break
             }
         }
 
         // Hilo de retorno táctil y control de video desde la radio
         projectionJobs += scope.launch {
-            s.inbound.collect { msg ->
+            inboundFlow.collect { msg ->
                 when (msg) {
                     is InboundMessage.Touch -> {
                         val mapper = touchMapper ?: return@collect
@@ -447,24 +589,22 @@ class ProjectionForegroundService : Service() {
                                 TouchAction.CANCEL -> injector.cancel()
                             }
                         } else if (activeMode == ProjectionMode.SCREEN_MIRROR) {
-                            // En espejo completo, inyectar gestos sobre el teléfono vía Accesibilidad
-                            val dm = resources.displayMetrics
-                            val sx = (pt.x / baseCfg.width.coerceAtLeast(1)) * dm.widthPixels
-                            val sy = (pt.y / baseCfg.height.coerceAtLeast(1)) * dm.heightPixels
+                            // En espejo completo, compensar letterboxing/orientación real e inyectar trazo completo vía Accesibilidad
+                            val (screenW, screenH) = currentScreenSize()
+                            val mapped = TouchCoordinateMapper.mapMirrorToScreen(
+                                videoX = pt.x,
+                                videoY = pt.y,
+                                videoWidth = baseCfg.width,
+                                videoHeight = baseCfg.height,
+                                screenWidth = screenW,
+                                screenHeight = screenH,
+                            )
+                            val sink = mirrorTouchSink ?: return@collect
                             when (msg.action) {
-                                TouchAction.DOWN -> {
-                                    mirrorDownX = sx; mirrorDownY = sy
-                                    mirrorDownAt = System.currentTimeMillis()
-                                }
-                                TouchAction.UP -> {
-                                    val dur = (System.currentTimeMillis() - mirrorDownAt).coerceIn(40L, 600L)
-                                    val path = android.graphics.Path().apply {
-                                        moveTo(mirrorDownX, mirrorDownY)
-                                        lineTo(sx, sy)
-                                    }
-                                    GestureInjectionService.instance?.dispatchStroke(Display.DEFAULT_DISPLAY, path, dur)
-                                }
-                                else -> Unit
+                                TouchAction.DOWN -> sink.down(msg.pointerId, mapped.x, mapped.y)
+                                TouchAction.MOVE -> sink.move(msg.pointerId, mapped.x, mapped.y)
+                                TouchAction.UP -> sink.up(msg.pointerId, mapped.x, mapped.y)
+                                TouchAction.CANCEL -> sink.cancel()
                             }
                         }
                     }
@@ -484,6 +624,10 @@ class ProjectionForegroundService : Service() {
         thermalController = null
         touchInjector?.cancel()
         touchInjector = null
+        mirrorTouchSink?.cancel()
+        mirrorTouchSink = null
+        dockOverlay?.dismiss()
+        dockOverlay = null
         touchMapper = null
         val pres = presentation
         presentation = null
@@ -494,12 +638,34 @@ class ProjectionForegroundService : Service() {
         videoPipeline = null
     }
 
+    private fun openCoolwalkHome() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            putExtra(MainActivity.EXTRA_OPEN_CAR_MODE, true)
+        }
+        runCatching { startActivity(intent) }
+    }
+
+    private fun currentScreenSize(): Pair<Int, Int> {
+        val dm = getSystemService(DisplayManager::class.java)
+        @Suppress("DEPRECATION")
+        dm?.getDisplay(Display.DEFAULT_DISPLAY)?.let { disp ->
+            val pt = android.graphics.Point()
+            disp.getRealSize(pt)
+            if (pt.x > 0 && pt.y > 0) return pt.x to pt.y
+        }
+        val m = resources.displayMetrics
+        return m.widthPixels.coerceAtLeast(1) to m.heightPixels.coerceAtLeast(1)
+    }
+
     private fun stopSession(reason: String) {
         stopVideoAndPresentation()
         projectionJobs.forEach { it.cancel() }
         projectionJobs.clear()
         aaBridge?.stop()
         aaBridge = null
+        nativeSession?.stop(reason)
+        nativeSession = null
         session?.stop(reason)
         session = null
         transport?.close(reason)
@@ -638,7 +804,7 @@ class ProjectionForegroundService : Service() {
 
     private fun Intent.projectionMode(): ProjectionMode =
         getStringExtra(EXTRA_MODE)?.let { runCatching { ProjectionMode.valueOf(it) }.getOrNull() }
-            ?: ProjectionMode.LAUNCHER
+            ?: ProjectionMode.SCREEN_MIRROR
 
     private fun Intent.powerProfile(): PowerProfile =
         getStringExtra(EXTRA_POWER_PROFILE)?.let { runCatching { PowerProfile.valueOf(it) }.getOrNull() }
