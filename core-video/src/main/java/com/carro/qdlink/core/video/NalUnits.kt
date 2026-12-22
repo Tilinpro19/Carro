@@ -1,5 +1,7 @@
 package com.carro.qdlink.core.video
 
+import java.nio.ByteBuffer
+
 /** Utilidades puras (sin Android) para trabajar con flujos H.264 Annex-B. */
 object NalUnits {
     const val TYPE_NON_IDR = 1
@@ -40,6 +42,30 @@ object NalUnits {
     }
 
     fun containsType(buf: ByteArray, type: Int): Boolean = split(buf).any { it.type == type }
+
+    /** Verifica sin copiar si un [ByteBuffer] Annex-B contiene una unidad NAL del [type] dado. */
+    fun containsType(buf: ByteBuffer, offset: Int, length: Int, type: Int): Boolean {
+        val end = offset + length
+        var i = offset
+        while (i + 3 < end) {
+            if (buf.get(i).toInt() == 0 && buf.get(i + 1).toInt() == 0) {
+                if (buf.get(i + 2).toInt() == 1) {
+                    val nalIdx = i + 3
+                    if (nalIdx < end && (buf.get(nalIdx).toInt() and 0x1F) == type) return true
+                    i += 3
+                    continue
+                }
+                if (i + 4 < end && buf.get(i + 2).toInt() == 0 && buf.get(i + 3).toInt() == 1) {
+                    val nalIdx = i + 4
+                    if (nalIdx < end && (buf.get(nalIdx).toInt() and 0x1F) == type) return true
+                    i += 4
+                    continue
+                }
+            }
+            i++
+        }
+        return false
+    }
 
     fun isKeyFrame(buf: ByteArray): Boolean = containsType(buf, TYPE_IDR)
 }

@@ -551,8 +551,8 @@ private fun ControlPanelScreen(
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Guía rápida de botones", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF93C5FD))
                     HelpLine("Abrir Modo Android Auto", "Abre la interfaz estilo Android Auto (Coolwalk) en tu teléfono con accesos directos a Google Maps, Waze y Spotify, sin necesitar la radio.")
-                    HelpLine("USB Espejo real", "Proyecta la pantalla real de tu teléfono al carro (MediaProjection) para ver Google Maps y Spotify reales en la pantalla del carro.")
-                    HelpLine("USB Tablero", "Proyecta el tablero Coolwalk en un display virtual independiente por QDLink.")
+                    HelpLine("Conectar USB (Maps · Spotify)", "Proyecta la pantalla real de tu teléfono al carro (MediaProjection) con dock flotante para usar Google Maps, Waze y Spotify reales.")
+                    HelpLine("Solo tablero", "Proyecta únicamente el tablero Coolwalk en un display virtual independiente por QDLink.")
                     HelpLine("Segundo plano", "Minimiza la app y deja la conexión USB esperando en la notificación.")
                     HelpLine("Táctil (Accesib.) / Música", "Permisos para controlar toques desde el carro y ver la canción actual.")
                 }
@@ -642,7 +642,7 @@ private fun ControlPanelScreen(
             if (filteredLogs.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        "Sin eventos aún. Conecta el cable USB y pulsa 'Conectar al carro'.",
+                        "Sin eventos aún. Conecta el cable USB y pulsa 'Conectar USB (Maps · Spotify)'.",
                         color = Color(0xFF6B7280),
                         fontSize = 12.sp,
                     )

@@ -1,6 +1,8 @@
 package com.carro.qdlink.core.transport
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -25,9 +27,19 @@ class AndroidAutoBridge(
     fun start() {
         onLog("AA Bridge: esperando enlace físico (USB/TCP)…")
         onState(false, "Esperando enlace físico")
+        val huReady = CompletableDeferred<Boolean>()
+        // Suscribirse antes de open() evita perder los primeros bytes del handshake en SharedFlow(replay=0).
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            upstream.incoming.collect { bytes ->
+                if (huReady.await()) {
+                    runCatching { huSocket.send(bytes) }
+                }
+            }
+        }
         jobs += scope.launch {
             val upState = upstream.state.first { it is TransportState.Connected || it is TransportState.Closed }
             if (upState is TransportState.Closed) {
+                huReady.complete(false)
                 val msg = "Enlace físico cerrado: ${upState.reason ?: "sin detalle"}"
                 onLog("AA Bridge error: $msg")
                 onState(false, msg)
@@ -36,9 +48,13 @@ class AndroidAutoBridge(
 
             onLog("AA Bridge: enlace físico listo, conectando a $host:$port…")
             onState(false, "Conectando a Head Unit Server $host:$port")
+            jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                huSocket.incoming.collect { bytes -> runCatching { upstream.send(bytes) } }
+            }
             huSocket.open()
             val st = huSocket.state.first { it is TransportState.Connected || it is TransportState.Closed }
             if (st is TransportState.Closed) {
+                huReady.complete(false)
                 val msg = "${st.reason ?: "conexión rechazada"} (¿está activo el Head Unit Server de Android Auto?)"
                 onLog("AA Bridge error: $msg")
                 onState(false, msg)
@@ -46,14 +62,9 @@ class AndroidAutoBridge(
                 return@launch
             }
 
+            huReady.complete(true)
             onLog("AA Bridge conectado → reenviando tráfico bidireccional")
             onState(true, "Puente activo ($host:$port)")
-            jobs += scope.launch {
-                upstream.incoming.collect { bytes -> runCatching { huSocket.send(bytes) } }
-            }
-            jobs += scope.launch {
-                huSocket.incoming.collect { bytes -> runCatching { upstream.send(bytes) } }
-            }
             jobs += scope.launch {
                 val closed = huSocket.state.first { it is TransportState.Closed } as TransportState.Closed
                 onLog("AA Bridge: Head Unit Server cerrado (${closed.reason})")

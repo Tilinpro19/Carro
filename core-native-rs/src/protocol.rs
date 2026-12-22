@@ -757,7 +757,13 @@ impl ProtocolEngine {
         self.video.phone_width = geom.phone_long;
         self.video.phone_height = geom.phone_short;
         if self.video.frame_rate <= 0 { self.video.frame_rate = 24; }
-        if self.video.bit_rate <= 0 { self.video.bit_rate = self.video.width * self.video.height * 3; }
+        if self.video.bit_rate <= 0 {
+            self.video.bit_rate = self
+                .video
+                .width
+                .saturating_mul(self.video.height)
+                .saturating_mul(3);
+        }
         if self.video.frame_interval <= 0 { self.video.frame_interval = 4; }
         self.video_running = true;
 
@@ -886,7 +892,13 @@ fn apply_old_screen_defaults(req: &mut [u8; BLOCK]) {
     };
     let bit_rate = {
         let v = i32_be(req, 184);
-        if v == 0 { i32_be(req, 116) * i32_be(req, 120) * 3 } else { v }
+        if v == 0 {
+            i32_be(req, 116)
+                .saturating_mul(i32_be(req, 120))
+                .saturating_mul(3)
+        } else {
+            v
+        }
     };
     let interval = {
         let v = i32_be(req, 188);
@@ -962,23 +974,31 @@ pub fn parse_a6a6(bytes: &[u8]) -> Option<A6Message> {
     if crc16(&bytes[..body_end]) != expected_crc {
         return None;
     }
+    let body = &bytes[..body_end];
     let mut p = 14usize;
-    let app_len = usize::from_str_radix(std::str::from_utf8(bytes.get(p..p + 2)?).ok()?, 16).ok()?;
-    p += 2;
-    let app_id = std::str::from_utf8(bytes.get(p..p + app_len)?).ok()?.to_string();
-    p += app_len;
-    let logic_len = usize::from_str_radix(std::str::from_utf8(bytes.get(p..p + 2)?).ok()?, 16).ok()?;
-    p += 2;
-    let logic_id = std::str::from_utf8(bytes.get(p..p + logic_len)?).ok()?.to_string();
-    p += logic_len;
-    let count = usize::from_str_radix(std::str::from_utf8(bytes.get(p..p + 2)?).ok()?, 16).ok()?;
-    p += 2;
+    let next = p.checked_add(2)?;
+    let app_len = usize::from_str_radix(std::str::from_utf8(body.get(p..next)?).ok()?, 16).ok()?;
+    p = next;
+    let next = p.checked_add(app_len)?;
+    let app_id = std::str::from_utf8(body.get(p..next)?).ok()?.to_string();
+    p = next;
+    let next = p.checked_add(2)?;
+    let logic_len = usize::from_str_radix(std::str::from_utf8(body.get(p..next)?).ok()?, 16).ok()?;
+    p = next;
+    let next = p.checked_add(logic_len)?;
+    let logic_id = std::str::from_utf8(body.get(p..next)?).ok()?.to_string();
+    p = next;
+    let next = p.checked_add(2)?;
+    let count = usize::from_str_radix(std::str::from_utf8(body.get(p..next)?).ok()?, 16).ok()?;
+    p = next;
     let mut data = Vec::with_capacity(count);
     for _ in 0..count {
-        let dl = usize::from_str_radix(std::str::from_utf8(bytes.get(p..p + 8)?).ok()?, 16).ok()?;
-        p += 8;
-        data.push(std::str::from_utf8(bytes.get(p..p + dl)?).ok()?.to_string());
-        p += dl;
+        let next = p.checked_add(8)?;
+        let dl = usize::from_str_radix(std::str::from_utf8(body.get(p..next)?).ok()?, 16).ok()?;
+        p = next;
+        let next = p.checked_add(dl)?;
+        data.push(std::str::from_utf8(body.get(p..next)?).ok()?.to_string());
+        p = next;
     }
     Some(A6Message { app_id, logic_id, data })
 }
@@ -1003,6 +1023,10 @@ fn esc_json(s: &str) -> String {
         match c {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             _ => out.push(c),
         }
     }
@@ -1012,33 +1036,39 @@ fn esc_json(s: &str) -> String {
 /// Extractor ligero de campos JSON planos (sin dependencias externas).
 pub fn json_field(json: &str, key: &str) -> Option<String> {
     let pattern = format!("\"{key}\"");
-    let idx = json.find(&pattern)?;
-    let rest = &json[idx + pattern.len()..];
-    let colon = rest.find(':')?;
-    let val = rest[colon + 1..].trim_start();
-    if let Some(stripped) = val.strip_prefix('"') {
-        let mut out = String::new();
-        let mut escaped = false;
-        for ch in stripped.chars() {
-            if escaped {
-                out.push(ch);
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                return Some(out);
+    let mut search_from = 0usize;
+    while let Some(rel) = json[search_from..].find(&pattern) {
+        let after_key = search_from + rel + pattern.len();
+        let rest = json[after_key..].trim_start();
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            let val = after_colon.trim_start();
+            if let Some(stripped) = val.strip_prefix('"') {
+                let mut out = String::new();
+                let mut escaped = false;
+                for ch in stripped.chars() {
+                    if escaped {
+                        out.push(ch);
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        return Some(out);
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                return None;
             } else {
-                out.push(ch);
+                let end = val
+                    .find(|c: char| matches!(c, ',' | '}' | ']' | ' ' | '\t' | '\r' | '\n'))
+                    .unwrap_or(val.len());
+                let token = &val[..end];
+                return if token.is_empty() { None } else { Some(token.to_string()) };
             }
         }
-        None
-    } else {
-        let end = val
-            .find(|c: char| matches!(c, ',' | '}' | ']' | ' ' | '\t' | '\r' | '\n'))
-            .unwrap_or(val.len());
-        let token = &val[..end];
-        if token.is_empty() { None } else { Some(token.to_string()) }
+        search_from = after_key;
     }
+    None
 }
 
 fn json_field_i32(json: &str, key: &str) -> Option<i32> {

@@ -73,6 +73,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Servicio en primer plano (`connectedDevice`) que coordina todas las fases:
@@ -107,7 +108,7 @@ class ProjectionForegroundService : Service() {
     private var touchMapper: TouchCoordinateMapper? = null
     private var touchInjector: MotionEventInjector? = null
     private var mirrorTouchSink: AccessibilityTouchSink? = null
-    private val projectionJobs = mutableListOf<Job>()
+    private val projectionJobs = CopyOnWriteArrayList<Job>()
 
     // Audio, volante, media y voz (Fases 4 y 5A)
     private lateinit var bluetoothMonitor: BluetoothAudioMonitor
@@ -172,6 +173,9 @@ class ProjectionForegroundService : Service() {
         }
         val includeMediaProjection = requestedMode == ProjectionMode.SCREEN_MIRROR && mediaProjectionData != null
         goForeground("Esperando radio…", includeMediaProjection)
+        // Reintentar suscripción si el usuario concedió permisos de BT o Notificaciones tras onCreate().
+        bluetoothMonitor.start()
+        mediaController.start()
         when (intent?.action) {
             ACTION_START_USB -> {
                 val acc = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
@@ -428,8 +432,10 @@ class ProjectionForegroundService : Service() {
         SessionState.Connecting -> "Abriendo enlace USB AOA / TCP…"
         SessionState.Detecting -> "Enlace USB abierto. Si el carro está en la radio normal, abre QDLink en la pantalla o déjalo en segundo plano."
         is SessionState.Handshaking -> "Protocolo ${st.dialect} detectado. Negociando resolución con la radio…"
-        is SessionState.Active -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !Settings.canDrawOverlays(this)) {
-            "Sesión activa, pero falta permiso de Superposición para mostrar el Launcher en la pantalla del carro."
+        is SessionState.Active -> if (activeMode == ProjectionMode.SCREEN_MIRROR &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !Settings.canDrawOverlays(this)
+        ) {
+            "Espejo activo (${st.dialect} · ${st.caps.width}×${st.caps.height}), pero falta permiso de Superposición para el dock flotante."
         } else {
             "Conectado y proyectando (${st.dialect} · ${st.caps.width}×${st.caps.height})."
         }
@@ -472,16 +478,24 @@ class ProjectionForegroundService : Service() {
             onError = { err -> SessionRepository.log("✖ encoder: ${err.message}") },
             onDirectFrame = onDirectFrame,
         )
-        val useScreenMirror = activeMode == ProjectionMode.SCREEN_MIRROR && mediaProjectionData != null
+        val mpCode = mediaProjectionResultCode
+        val mpData = mediaProjectionData
+        val useScreenMirror = activeMode == ProjectionMode.SCREEN_MIRROR && mpData != null
         val virtualDisplay = try {
             if (useScreenMirror) {
+                // En Android 14+ el token de MediaProjection es de un solo uso: consumirlo al iniciar.
+                mediaProjectionResultCode = Activity.RESULT_CANCELED
+                mediaProjectionData = null
                 val mpm = getSystemService(MediaProjectionManager::class.java)
-                val mp = mpm?.getMediaProjection(mediaProjectionResultCode, mediaProjectionData!!)
+                val mp = mpm?.getMediaProjection(mpCode, mpData!!)
                     ?: error("MediaProjection no disponible")
                 pipeline.startScreenMirror(baseCfg, mp)
                 SessionRepository.log("✔ Espejo de pantalla (MediaProjection) activo ${baseCfg.width}×${baseCfg.height}", level = LogLevel.SUCCESS)
                 null
             } else {
+                if (activeMode == ProjectionMode.SCREEN_MIRROR) {
+                    SessionRepository.log("⚠ Sin token de MediaProjection vigente; proyectando tablero virtual", level = LogLevel.WARN)
+                }
                 pipeline.start(baseCfg)
             }
         } catch (t: Throwable) {
@@ -636,6 +650,8 @@ class ProjectionForegroundService : Service() {
         }
         videoPipeline?.stop()
         videoPipeline = null
+        mediaProjectionResultCode = Activity.RESULT_CANCELED
+        mediaProjectionData = null
     }
 
     private fun openCoolwalkHome() {
@@ -830,7 +846,7 @@ class ProjectionForegroundService : Service() {
             ctx: Context,
             acc: UsbAccessory,
             forced: DialectDetector.Variant? = null,
-            mode: ProjectionMode = ProjectionMode.LAUNCHER,
+            mode: ProjectionMode = ProjectionMode.SCREEN_MIRROR,
             profile: PowerProfile = PowerProfile.BALANCED,
             snifferEnabled: Boolean = false,
             mpResultCode: Int = Activity.RESULT_CANCELED,

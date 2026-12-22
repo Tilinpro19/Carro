@@ -141,7 +141,9 @@ class H264SurfaceEncoder(
                             onFrame(EncodedFrame(bytes, info.presentationTimeUs, keyFrame = true))
                         }
                     } else if (direct != null && buf.isDirect) {
-                        val csd = if (isKey) codecConfig else null
+                        val csd = if (isKey && codecConfig != null &&
+                            !NalUnits.containsType(buf, info.offset, info.size, NalUnits.TYPE_SPS)
+                        ) codecConfig else null
                         val handled = direct(buf, info.offset, info.size, csd, info.presentationTimeUs, isKey)
                         if (!handled) {
                             buf.position(info.offset)

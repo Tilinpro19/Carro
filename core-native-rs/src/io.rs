@@ -113,8 +113,22 @@ struct Shared {
 }
 
 impl Shared {
+    fn fail_session(&self, reason: &str) {
+        if self.running.swap(false, Ordering::AcqRel) {
+            self.sink.on_closed(reason);
+        }
+    }
+
     fn write_slices(&self, slices: &[&[u8]]) -> io::Result<usize> {
         let _guard = self.write_lock.lock().unwrap();
+        writev_all(self.fd, slices)
+    }
+
+    fn try_write_slices(&self, slices: &[&[u8]]) -> io::Result<usize> {
+        let _guard = self
+            .write_lock
+            .try_lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "usb write busy"))?;
         writev_all(self.fd, slices)
     }
 
@@ -122,14 +136,19 @@ impl Shared {
         for act in actions {
             match act {
                 OutboundAction::SendNow(pkt) => {
-                    let _ = self.write_slices(&[&pkt]);
+                    if let Err(e) = self.write_slices(&[&pkt]) {
+                        self.fail_session(&format!("write error: {e}"));
+                        break;
+                    }
                 }
                 OutboundAction::SendDelayed { delay_ms, payload } => {
                     let me = Arc::clone(self);
                     thread::spawn(move || {
                         thread::sleep(Duration::from_millis(delay_ms));
                         if me.running.load(Ordering::Acquire) {
-                            let _ = me.write_slices(&[&payload]);
+                            if let Err(e) = me.write_slices(&[&payload]) {
+                                me.fail_session(&format!("delayed write error: {e}"));
+                            }
                         }
                     });
                 }
@@ -142,7 +161,8 @@ impl Shared {
                                 if !me.running.load(Ordering::Acquire) {
                                     break;
                                 }
-                                if me.write_slices(&[&pkt]).is_err() {
+                                if let Err(e) = me.write_slices(&[&pkt]) {
+                                    me.fail_session(&format!("legal timer write error: {e}"));
                                     break;
                                 }
                             }
@@ -190,8 +210,7 @@ impl NativeSession {
                     }
                     match read_fd(reader_shared.fd, &mut buf) {
                         Ok(0) => {
-                            reader_shared.running.store(false, Ordering::Release);
-                            reader_shared.sink.on_closed("EOF");
+                            reader_shared.fail_session("EOF");
                             break;
                         }
                         Ok(n) => {
@@ -205,8 +224,7 @@ impl NativeSession {
                             reader_shared.execute_actions(step.actions);
                         }
                         Err(e) => {
-                            reader_shared.running.store(false, Ordering::Release);
-                            reader_shared.sink.on_closed(&format!("read error: {e}"));
+                            reader_shared.fail_session(&format!("read error: {e}"));
                             break;
                         }
                     }
@@ -248,7 +266,8 @@ impl NativeSession {
                         Proto::BinOld => None,
                     };
                     if let Some(pkt) = pkt_opt {
-                        if tick_shared.write_slices(&[&pkt]).is_err() {
+                        if let Err(e) = tick_shared.write_slices(&[&pkt]) {
+                            tick_shared.fail_session(&format!("heartbeat write error: {e}"));
                             break;
                         }
                     }
@@ -308,7 +327,7 @@ impl NativeSession {
 
         let sent = self
             .shared
-            .write_slices(&[header_slice, csd_slice, h264, pad_slice])?;
+            .try_write_slices(&[header_slice, csd_slice, h264, pad_slice])?;
         self.shared.video_frames.fetch_add(1, Ordering::Relaxed);
         self.shared.video_bytes.fetch_add(sent as u64, Ordering::Relaxed);
         Ok(sent)

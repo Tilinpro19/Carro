@@ -53,6 +53,7 @@ class AccessibilityTouchSink(private val displayId: () -> Int) : TouchSink {
     private var startedAt = 0L
     private var activeId = -1
 
+    @Synchronized
     override fun down(pointerId: Int, x: Float, y: Float) {
         if (activeId != -1) return
         activeId = pointerId
@@ -60,10 +61,12 @@ class AccessibilityTouchSink(private val displayId: () -> Int) : TouchSink {
         path = Path().apply { moveTo(x, y) }
     }
 
+    @Synchronized
     override fun move(pointerId: Int, x: Float, y: Float) {
         if (pointerId == activeId) path?.lineTo(x, y)
     }
 
+    @Synchronized
     override fun up(pointerId: Int, x: Float, y: Float) {
         if (pointerId != activeId) return
         val p = path ?: return
@@ -72,5 +75,6 @@ class AccessibilityTouchSink(private val displayId: () -> Int) : TouchSink {
         cancel()
     }
 
+    @Synchronized
     override fun cancel() { path = null; activeId = -1 }
 }

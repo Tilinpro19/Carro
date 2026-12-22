@@ -169,4 +169,60 @@ mod tests {
             y: 240,
         }));
     }
+
+    #[test]
+    fn parse_a6a6_rejects_overflow_lengths_without_panic() {
+        let mut body = b"A6A6000000002401A01B01ffffffff".to_vec();
+        let c = crc16(&body);
+        body.extend_from_slice(format!("{c:04x}").as_bytes());
+        assert!(parse_a6a6(&body).is_none());
+    }
+
+    #[test]
+    fn json_field_ignores_value_occurrences_and_finds_real_key() {
+        let json = r#"{"Note":"Width","PARA":{"Width":1280,"Height":720}}"#;
+        assert_eq!(json_field(json, "Width").as_deref(), Some("1280"));
+        assert_eq!(json_field(json, "Height").as_deref(), Some("720"));
+    }
+
+    #[test]
+    fn native_session_closes_once_on_remote_eof_and_rejects_video_after_stop() {
+        use super::io::{EventSink, NativeSession};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        struct CountSink {
+            closed: AtomicUsize,
+        }
+        impl EventSink for CountSink {
+            fn on_event(&self, _event: EngineEvent) {}
+            fn on_closed(&self, _reason: &str) {
+                self.closed.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let (peer, local) = UnixStream::pair().expect("socketpair");
+        let sink = Arc::new(CountSink {
+            closed: AtomicUsize::new(0),
+        });
+        let session = NativeSession::start(
+            local.as_raw_fd(),
+            PhoneDeviceInfo::default(),
+            Proto::Unknown,
+            Arc::clone(&sink) as Arc<dyn EventSink>,
+        );
+        // Cerrar el extremo remoto debe provocar EOF y exactamente 1 notificación on_closed.
+        drop(peer);
+        for _ in 0..40 {
+            if sink.closed.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(sink.closed.load(Ordering::SeqCst), 1);
+        session.stop();
+        assert!(session.send_video_zero_copy(None, &[0, 0, 0, 1, 0x65]).is_err());
+        drop(local);
+    }
 }

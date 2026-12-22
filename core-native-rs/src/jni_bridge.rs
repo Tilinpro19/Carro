@@ -5,7 +5,9 @@
 
 #![cfg(feature = "android")]
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use jni::objects::{GlobalRef, JByteArray, JByteBuffer, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jlong};
@@ -13,6 +15,20 @@ use jni::{JNIEnv, JavaVM};
 
 use crate::io::{EventSink, NativeSession};
 use crate::protocol::{EngineEvent, PhoneDeviceInfo, Proto};
+
+static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
+static SESSIONS: OnceLock<Mutex<HashMap<i64, Arc<NativeSession>>>> = OnceLock::new();
+
+fn sessions() -> &'static Mutex<HashMap<i64, Arc<NativeSession>>> {
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_session(handle: jlong) -> Option<Arc<NativeSession>> {
+    if handle <= 0 {
+        return None;
+    }
+    sessions().lock().ok()?.get(&handle).cloned()
+}
 
 struct JniEventSink {
     vm: JavaVM,
@@ -153,8 +169,14 @@ pub extern "system" fn Java_com_carro_qdlink_core_protocol_NativeQdLinkBridge_na
         _ => Proto::Unknown,
     };
     let sink = Arc::new(JniEventSink { vm, callback: cb });
-    let session = Box::new(NativeSession::start(fd, device, proto, sink));
-    Box::into_raw(session) as jlong
+    let session = Arc::new(NativeSession::start(fd, device, proto, sink));
+    let id = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+    let Ok(mut map) = sessions().lock() else {
+        session.stop();
+        return 0;
+    };
+    map.insert(id, session);
+    id
 }
 
 #[no_mangle]
@@ -167,10 +189,12 @@ pub extern "system" fn Java_com_carro_qdlink_core_protocol_NativeQdLinkBridge_na
     length: jint,
     csd_bytes: JByteArray,
 ) -> jint {
-    if handle == 0 || offset < 0 || length <= 0 {
+    if offset < 0 || length <= 0 {
         return -1;
     }
-    let session = unsafe { &*(handle as *const NativeSession) };
+    let Some(session) = get_session(handle) else {
+        return -1;
+    };
     let Ok(ptr) = env.get_direct_buffer_address(&direct_buf) else {
         return -2;
     };
@@ -190,6 +214,7 @@ pub extern "system" fn Java_com_carro_qdlink_core_protocol_NativeQdLinkBridge_na
     };
     match session.send_video_zero_copy(csd_vec.as_deref(), h264) {
         Ok(sent) => sent as jint,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => -5,
         Err(_) => -4,
     }
 }
@@ -202,11 +227,9 @@ pub extern "system" fn Java_com_carro_qdlink_core_protocol_NativeQdLinkBridge_na
     width: jint,
     height: jint,
 ) {
-    if handle == 0 {
-        return;
+    if let Some(session) = get_session(handle) {
+        session.update_encoded_frame_size(width, height);
     }
-    let session = unsafe { &*(handle as *const NativeSession) };
-    session.update_encoded_frame_size(width, height);
 }
 
 #[no_mangle]
@@ -215,10 +238,9 @@ pub extern "system" fn Java_com_carro_qdlink_core_protocol_NativeQdLinkBridge_na
     _class: JClass,
     handle: jlong,
 ) -> jboolean {
-    if handle == 0 {
+    let Some(session) = get_session(handle) else {
         return 0;
-    }
-    let session = unsafe { &*(handle as *const NativeSession) };
+    };
     session.send_probe().is_ok() as jboolean
 }
 
@@ -228,9 +250,11 @@ pub extern "system" fn Java_com_carro_qdlink_core_protocol_NativeQdLinkBridge_na
     _class: JClass,
     handle: jlong,
 ) {
-    if handle == 0 {
+    if handle <= 0 {
         return;
     }
-    let session = unsafe { Box::from_raw(handle as *mut NativeSession) };
-    session.stop();
+    let removed = sessions().lock().ok().and_then(|mut map| map.remove(&handle));
+    if let Some(session) = removed {
+        session.stop();
+    }
 }
